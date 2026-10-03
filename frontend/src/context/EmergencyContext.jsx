@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { useLiveLocation } from '../hooks/useLiveLocation';
-import { hasValidGoogleMapsKey } from '../services/googleMapsService';
+import { geoapifyService, hasGeoapifyKey } from '../services/geoapifyService';
 import { hospitalService } from '../services/hospitalService';
 import { corridorService } from '../services/corridorService';
 import { DEMO_CONFIG } from '../data/demoConfig';
@@ -162,10 +162,14 @@ export const EmergencyProvider = ({ children }) => {
     source: 'DEFAULT_DEMO'
   });
 
-  // 2. Hospital
+  // 2. Hospital & Error States (Geoapify Integration - Section 6, 7 & 22)
   const [selectedHospital, setSelectedHospital] = useState(mockHospitals[0]);
   const [nearbyHospitals, setNearbyHospitals] = useState(mockHospitals);
   const [hospitalSelectionDeferred, setHospitalSelectionDeferred] = useState(false);
+  const [isSearchingHospitals, setIsSearchingHospitals] = useState(false);
+  const [locationError, setLocationError] = useState(null);
+  const [hospitalError, setHospitalError] = useState(null);
+  const [routeError, setRouteError] = useState(null);
 
   // 3. Demo Ambulances (3 relative units)
   const initialAmbulances = generateDemoAmbulances(DEMO_CONFIG.pickup.lat, DEMO_CONFIG.pickup.lng);
@@ -283,34 +287,26 @@ export const EmergencyProvider = ({ children }) => {
   // Calculate Route 1: Ambulance -> Pickup (destination = activeTrip.pickupLocation)
   const calculateRouteToPickup = async (amb, pickupLoc) => {
     if (!amb || !pickupLoc) return;
-    const origin = { latitude: amb.lat, longitude: amb.lng };
-    const destination = { latitude: pickupLoc.lat, longitude: pickupLoc.lng };
+    setRouteError(null);
+    const origin = { lat: amb.lat, lng: amb.lng };
+    const destination = { lat: pickupLoc.lat, lng: pickupLoc.lng };
 
     try {
-      const data = await corridorService.computeRoute(origin, destination);
-      if (data.success && data.route) {
-        const dist = +(data.route.distanceKm || amb.distanceKm || 1.2);
-        const eta = Math.max(1, Math.round(data.route.etaMinutes || amb.etaMinutes || 4));
-        setDistanceToPickupTotal(dist);
-        setEtaToPickupTotal(eta);
-
-        if (Array.isArray(data.route.pathPoints) && data.route.pathPoints.length >= 2) {
-          const mapped = data.route.pathPoints.map(p => ({
-            lat: p.latitude || p.lat,
-            lng: p.longitude || p.lng
-          }));
-          // CRITICAL: Guarantee route endpoints match ambulance at start and EXACT pickupLocation at end
-          mapped[0] = { lat: amb.lat, lng: amb.lng };
-          mapped[mapped.length - 1] = { lat: pickupLoc.lat, lng: pickupLoc.lng };
-          setPickupWaypoints(mapped);
+      if (hasGeoapifyKey()) {
+        const routeData = await geoapifyService.computeRoute(origin, destination);
+        if (routeData && routeData.pathPoints && routeData.pathPoints.length >= 2) {
+          setDistanceToPickupTotal(routeData.distanceKm);
+          setEtaToPickupTotal(routeData.etaMinutes);
+          setPickupWaypoints(routeData.pathPoints);
           if (tripStage === 'PICKUP_STAGE') {
-            setActiveWaypoints(mapped);
+            setActiveWaypoints(routeData.pathPoints);
           }
           return;
         }
       }
     } catch (err) {
-      console.warn('[EmergencyContext] Pickup route API fallback:', err);
+      console.warn('[EmergencyContext] Pickup Geoapify route error:', err);
+      setRouteError(`ROUTE CALCULATION FAILED: ${err.message || 'Ambulance to pickup route'}`);
     }
 
     // High fidelity fallback path (endpoints strictly guaranteed)
@@ -330,38 +326,30 @@ export const EmergencyProvider = ({ children }) => {
     if (!pickupLoc?.lat || !pickupLoc?.lng || !hosp) return;
     const hospLat = hosp.latitude || hosp.lat || 18.5020;
     const hospLng = hosp.longitude || hosp.lng || 73.8290;
+    setRouteError(null);
 
     try {
-      const data = await corridorService.computeRoute(
-        { latitude: pickupLoc.lat, longitude: pickupLoc.lng },
-        { latitude: hospLat, longitude: hospLng }
-      );
+      if (hasGeoapifyKey()) {
+        const routeData = await geoapifyService.computeRoute(
+          { lat: pickupLoc.lat, lng: pickupLoc.lng },
+          { lat: hospLat, lng: hospLng }
+        );
 
-      if (data.success && data.route) {
-        const dist = +(data.route.distanceKm || hosp.distanceKm || 2.8);
-        const eta = Math.max(1, Math.round(data.route.etaMinutes || hosp.etaMinutes || 6));
-        setDistanceToHospitalTotal(dist);
-        setEtaToHospitalTotal(eta);
-
-        if (Array.isArray(data.route.pathPoints) && data.route.pathPoints.length >= 2) {
-          const mappedWaypoints = data.route.pathPoints.map(p => ({
-            lat: p.latitude || p.lat,
-            lng: p.longitude || p.lng
-          }));
-          // CRITICAL: Guarantee origin is exact pickupLocation and destination is exact hospital coordinates
-          mappedWaypoints[0] = { lat: pickupLoc.lat, lng: pickupLoc.lng };
-          mappedWaypoints[mappedWaypoints.length - 1] = { lat: hospLat, lng: hospLng };
-          setHospitalWaypoints(mappedWaypoints);
-          const dynNodes = corridorService.generateCorridorNodesFromRoute(mappedWaypoints, hosp.name);
+        if (routeData && routeData.pathPoints && routeData.pathPoints.length >= 2) {
+          setDistanceToHospitalTotal(routeData.distanceKm);
+          setEtaToHospitalTotal(routeData.etaMinutes);
+          setHospitalWaypoints(routeData.pathPoints);
+          const dynNodes = corridorService.generateCorridorNodesFromRoute(routeData.pathPoints, hosp.name);
           setNodes(dynNodes);
           if (tripStage === 'HOSPITAL_STAGE') {
-            setActiveWaypoints(mappedWaypoints);
+            setActiveWaypoints(routeData.pathPoints);
           }
           return;
         }
       }
     } catch (err) {
-      console.warn('[EmergencyContext] Hospital route API fallback:', err);
+      console.warn('[EmergencyContext] Hospital Geoapify route error:', err);
+      setRouteError(`ROUTE CALCULATION FAILED: ${err.message || 'Pickup to hospital route'}`);
     }
 
     const fallbackHospPath = generateInterpolatedWaypoints(
@@ -379,6 +367,45 @@ export const EmergencyProvider = ({ children }) => {
     if (tripStage === 'HOSPITAL_STAGE') {
       setActiveWaypoints(fallbackHospPath);
     }
+  };
+
+  // Hospital search helper (clearing stale hospitals immediately)
+  const fetchNearbyHospitals = async (lat, lng) => {
+    setIsSearchingHospitals(true);
+    setHospitalError(null);
+    // SECTION 7: Clear previous hospitals immediately! Never retain hospitals from previous location
+    setNearbyHospitals([]);
+    setSelectedHospital(null);
+
+    try {
+      if (hasGeoapifyKey()) {
+        const hospitals = await geoapifyService.searchNearbyHospitals(lat, lng, 12000);
+        if (hospitals && hospitals.length > 0) {
+          setNearbyHospitals(hospitals);
+          setSelectedHospital(hospitals[0]);
+          setIsSearchingHospitals(false);
+          return hospitals[0];
+        }
+      }
+    } catch (err) {
+      console.warn('[EmergencyContext] Geoapify hospital search failed:', err);
+      setHospitalError(`HOSPITAL SEARCH FAILED: ${err.message || 'Could not find hospitals'}`);
+    }
+
+    // Graceful fallback recalculation
+    const recomputed = mockHospitals.map(h => {
+      const d = calculateDistanceMeters(lat, lng, h.location.lat, h.location.lng) / 1000;
+      return {
+        ...h,
+        distanceKm: +d.toFixed(1),
+        etaMinutes: Math.max(2, Math.round(d * 2.1))
+      };
+    }).sort((a, b) => a.distanceKm - b.distanceKm);
+
+    setNearbyHospitals(recomputed);
+    setSelectedHospital(recomputed[0]);
+    setIsSearchingHospitals(false);
+    return recomputed[0];
   };
 
   // -------------------------------------------------------------
@@ -400,6 +427,7 @@ export const EmergencyProvider = ({ children }) => {
       source: loc.source || 'USER_SEARCH'
     };
     setPickup(newPickup);
+    setLocationError(null);
 
     // Stop existing simulation and reset state to Stage 1 Standby
     setIsSimulating(false);
@@ -415,35 +443,26 @@ export const EmergencyProvider = ({ children }) => {
     setAvailableAmbulances(newAmbulances);
     setSelectedAmbulance(newAmbulances[0]);
 
-    // 2. Fetch or recalculate nearby hospitals for this location
-    let targetHosp = mockHospitals[0];
-    try {
-      const res = await hospitalService.getNearbyHospitals(lat, lng, 12);
-      if (res.hospitals && res.hospitals.length > 0) {
-        setNearbyHospitals(res.hospitals);
-        targetHosp = res.hospitals[0];
-        setSelectedHospital(res.hospitals[0]);
-      } else {
-        const recomputed = mockHospitals.map(h => {
-          const d = calculateDistanceMeters(lat, lng, h.location.lat, h.location.lng) / 1000;
-          return {
-            ...h,
-            distanceKm: +d.toFixed(1),
-            etaMinutes: Math.max(2, Math.round(d * 2.1))
-          };
-        }).sort((a, b) => a.distanceKm - b.distanceKm);
-
-        setNearbyHospitals(recomputed);
-        targetHosp = recomputed[0];
-        setSelectedHospital(recomputed[0]);
-      }
-    } catch (err) {
-      console.warn('[EmergencyContext] Hospital fetch failed:', err);
-    }
+    // 2. Fetch or recalculate nearby hospitals for this location (immediate cache clear)
+    const targetHosp = await fetchNearbyHospitals(lat, lng);
 
     // 3. Compute both routes for the new pickup location (exact zero drift)
     await calculateRouteToPickup(newAmbulances[0], newPickup);
-    await calculateRouteToHospital(newPickup, targetHosp);
+    if (targetHosp) {
+      await calculateRouteToHospital(newPickup, targetHosp);
+    }
+  };
+
+  const retryHospitalSearch = () => {
+    fetchNearbyHospitals(pickup.lat, pickup.lng);
+  };
+
+  const retryRouteCalculation = () => {
+    setRouteError(null);
+    calculateRouteToPickup(selectedAmbulance, pickup);
+    if (selectedHospital) {
+      calculateRouteToHospital(pickup, selectedHospital);
+    }
   };
 
   // -------------------------------------------------------------
@@ -932,6 +951,13 @@ export const EmergencyProvider = ({ children }) => {
           distanceKm: distanceRemainingKm,
           etaMinutes: etaMinutes
         },
+        locationError,
+        hospitalError,
+        routeError,
+        isSearchingHospitals,
+        retryHospitalSearch,
+        retryRouteCalculation,
+        hasGeoapifyKey: hasGeoapifyKey(),
         mockAmbulances: availableAmbulances,
         mockHospitals,
         mockTrips

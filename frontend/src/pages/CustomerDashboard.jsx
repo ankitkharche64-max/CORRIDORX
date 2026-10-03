@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useEmergency } from '../context/EmergencyContext';
 import { MapContainer } from '../components/MapContainer';
-import { locationService } from '../services/locationService';
+import { geoapifyService, hasGeoapifyKey } from '../services/geoapifyService';
 import { 
   ShieldAlert, 
   MapPin, 
@@ -15,7 +15,9 @@ import {
   Clock, 
   Gauge, 
   Crosshair,
-  RotateCcw
+  RotateCcw,
+  AlertTriangle,
+  Loader2
 } from 'lucide-react';
 
 export const CustomerDashboard = () => {
@@ -42,128 +44,166 @@ export const CustomerDashboard = () => {
     etaToHospital,
     distanceRemainingKm,
     etaMinutes,
-    resetDemo
+    resetDemo,
+    locationError,
+    hospitalError,
+    routeError,
+    isSearchingHospitals,
+    retryHospitalSearch,
+    retryRouteCalculation
   } = useEmergency();
 
-  // Search input state
+  // Search input & autocomplete state
   const [searchInput, setSearchInput] = useState('');
   const [searchFeedback, setSearchFeedback] = useState('');
+  const [suggestions, setSuggestions] = useState([]);
+  const [isSearchingPlaces, setIsSearchingPlaces] = useState(false);
   const [isSearchingGps, setIsSearchingGps] = useState(false);
+  const debounceRef = useRef(null);
 
-  // Handle location search: Simple, robust, supports all Indian locations
+  // Common Indian cities / landmarks for instant search & offline fallback
+  const demoLocations = [
+    { name: 'Karvenagar, Pune, Maharashtra', shortTitle: 'Karvenagar, Pune', lat: 18.5074, lng: 73.8065 },
+    { name: 'Kothrud, Pune, Maharashtra', shortTitle: 'Kothrud, Pune', lat: 18.5015, lng: 73.8040 },
+    { name: 'Shivajinagar, Pune, Maharashtra', shortTitle: 'Shivajinagar, Pune', lat: 18.5314, lng: 73.8446 },
+    { name: 'Deccan Gymkhana, Pune, Maharashtra', shortTitle: 'Deccan, Pune', lat: 18.5175, lng: 73.8401 },
+    { name: 'Hinjewadi Phase 1, Pune, Maharashtra', shortTitle: 'Hinjewadi, Pune', lat: 18.5913, lng: 73.7389 },
+    { name: 'Bandra West, Mumbai, Maharashtra', shortTitle: 'Bandra, Mumbai', lat: 19.0544, lng: 72.8402 },
+    { name: 'Connaught Place, New Delhi', shortTitle: 'CP, New Delhi', lat: 28.6315, lng: 77.2167 },
+    { name: 'Indiranagar, Bengaluru, Karnataka', shortTitle: 'Indiranagar, Bengaluru', lat: 12.9784, lng: 77.6408 },
+    { name: 'T Nagar, Chennai, Tamil Nadu', shortTitle: 'T Nagar, Chennai', lat: 13.0418, lng: 80.2341 },
+    { name: 'Hitec City, Hyderabad, Telangana', shortTitle: 'Hitec City, Hyderabad', lat: 17.4435, lng: 78.3772 },
+    { name: 'Park Street, Kolkata, West Bengal', shortTitle: 'Park Street, Kolkata', lat: 22.5516, lng: 88.3524 }
+  ];
+
+  // Debounced Autocomplete Query
+  useEffect(() => {
+    const q = searchInput.trim();
+    if (q.length < 2) {
+      setSuggestions([]);
+      return;
+    }
+
+    clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(async () => {
+      setIsSearchingPlaces(true);
+      try {
+        if (hasGeoapifyKey()) {
+          const results = await geoapifyService.autocomplete(q);
+          setSuggestions(results);
+        } else {
+          const matches = demoLocations.filter(loc => 
+            loc.name.toLowerCase().includes(q.toLowerCase()) || 
+            loc.shortTitle.toLowerCase().includes(q.toLowerCase())
+          );
+          setSuggestions(matches);
+        }
+      } catch (err) {
+        console.warn('Autocomplete fetch error:', err);
+        const matches = demoLocations.filter(loc => 
+          loc.name.toLowerCase().includes(q.toLowerCase())
+        );
+        setSuggestions(matches);
+      } finally {
+        setIsSearchingPlaces(false);
+      }
+    }, 320);
+
+    return () => clearTimeout(debounceRef.current);
+  }, [searchInput]);
+
+  // Handle suggestion selection
+  const handleSelectPlace = async (item) => {
+    setSuggestions([]);
+    setSearchInput('');
+    setSearchFeedback(`Pickup set: ${item.shortTitle || item.name}`);
+
+    await setCustomLocation({
+      lat: item.lat,
+      lng: item.lng,
+      name: item.name,
+      formattedAddress: item.address || item.name,
+      shortTitle: item.shortTitle || item.name.split(',')[0],
+      source: 'GEOAPIFY_SEARCH'
+    });
+  };
+
+  // Handle search form submission
   const handleSearch = async (e) => {
     if (e) e.preventDefault();
     const query = searchInput.trim();
     if (!query) return;
 
-    // 1. Instant lookup for common demo locations
-    const demoLocations = [
-      { key: 'karvenagar', name: 'Karvenagar, Pune', lat: 18.5074, lng: 73.8065 },
-      { key: 'kothrud', name: 'Kothrud Stand, Paud Road, Pune', lat: 18.5015, lng: 73.8040 },
-      { key: 'nal stop', name: 'Nal Stop Flyover, Karve Road, Pune', lat: 18.5088, lng: 73.8208 },
-      { key: 'shivajinagar', name: 'Shivajinagar, Pune', lat: 18.5314, lng: 73.8446 },
-      { key: 'deccan', name: 'Deccan Gymkhana, Pune', lat: 18.5175, lng: 73.8401 },
-      { key: 'hinjewadi', name: 'Hinjewadi Phase 1, Pune', lat: 18.5913, lng: 73.7389 },
-      { key: 'swargate', name: 'Swargate, Pune', lat: 18.5018, lng: 73.8586 },
-      { key: 'aundh', name: 'Aundh, Pune', lat: 18.5580, lng: 73.8075 },
-      { key: 'viman nagar', name: 'Viman Nagar, Pune', lat: 18.5679, lng: 73.9143 },
-      { key: 'hadapsar', name: 'Hadapsar, Pune', lat: 18.5089, lng: 73.9260 },
-      { key: 'baner', name: 'Baner, Pune', lat: 18.5590, lng: 73.7868 },
-      { key: 'camp', name: 'MG Road, Camp, Pune', lat: 18.5167, lng: 73.8797 },
-      { key: 'mumbai', name: 'Bandra, Mumbai', lat: 19.0544, lng: 72.8402 },
-      { key: 'delhi', name: 'Connaught Place, New Delhi', lat: 28.6315, lng: 77.2167 },
-      { key: 'bengaluru', name: 'Indiranagar, Bengaluru', lat: 12.9784, lng: 77.6408 },
-      { key: 'bangalore', name: 'Indiranagar, Bengaluru', lat: 12.9784, lng: 77.6408 },
-      { key: 'chennai', name: 'T Nagar, Chennai', lat: 13.0418, lng: 80.2341 },
-      { key: 'hyderabad', name: 'Hitec City, Hyderabad', lat: 17.4435, lng: 78.3772 },
-      { key: 'kolkata', name: 'Park Street, Kolkata', lat: 22.5516, lng: 88.3524 },
-      { key: 'pune', name: 'Karvenagar, Pune', lat: 18.5074, lng: 73.8065 }
-    ];
-
-    const qLower = query.toLowerCase();
-    const match = demoLocations.find(loc => qLower.includes(loc.key));
-
-    if (match) {
-      await setCustomLocation({
-        lat: match.lat,
-        lng: match.lng,
-        name: match.name,
-        formattedAddress: match.name,
-        shortTitle: match.name.split(',')[0],
-        source: 'SEARCH'
-      });
-      setSearchFeedback(`Pickup location set to ${match.name}`);
+    if (suggestions.length > 0) {
+      handleSelectPlace(suggestions[0]);
       return;
     }
 
-    // 2. Real-time geocoding / places search fallback
+    // Direct search
     try {
-      setSearchFeedback(`Searching "${query}"...`);
-      const suggestions = await locationService.searchPlaces(query);
-      if (suggestions && suggestions.length > 0) {
-        const first = suggestions[0];
-        let lat = first.latitude || first.lat;
-        let lng = first.longitude || first.lng;
-        let placeName = first.name || first.description || query;
-
-        if ((!lat || !lng) && first.place_id) {
-          try {
-            const details = await locationService.getPlaceDetails(first.place_id);
-            if (details) {
-              lat = details.latitude || details.lat;
-              lng = details.longitude || details.lng;
-              placeName = details.formattedAddress || placeName;
-            }
-          } catch (_) {}
-        }
-
-        if (lat && lng) {
-          await setCustomLocation({
-            lat: +lat,
-            lng: +lng,
-            name: placeName,
-            formattedAddress: placeName,
-            shortTitle: placeName.split(',')[0],
-            source: 'GEOCODING_SEARCH'
-          });
-          setSearchFeedback(`Pickup location set to ${placeName}`);
+      setIsSearchingPlaces(true);
+      if (hasGeoapifyKey()) {
+        const results = await geoapifyService.autocomplete(query);
+        if (results && results.length > 0) {
+          handleSelectPlace(results[0]);
           return;
         }
       }
+      
+      const match = demoLocations.find(l => l.name.toLowerCase().includes(query.toLowerCase()));
+      if (match) {
+        handleSelectPlace(match);
+        return;
+      }
+      setSearchFeedback(`Location "${query}" not found. Try e.g. Karvenagar, Bandra, Connaught Place`);
     } catch (err) {
-      console.warn('Geocoding search failed:', err);
+      setSearchFeedback(`Search error: ${err.message}`);
+    } finally {
+      setIsSearchingPlaces(false);
     }
-
-    setSearchFeedback(`Location "${query}" not found. Try e.g. Karvenagar, Kothrud, Deccan, Shivajinagar`);
   };
 
   // Handle GPS location: sets YOUR LOCATION = PICKUP POINT exactly
   const handleUseGps = async () => {
     setIsSearchingGps(true);
-    try {
-      const pos = await locationService.getCurrentBrowserPosition();
-      let addr = `Device GPS Location (${pos.latitude.toFixed(4)}, ${pos.longitude.toFixed(4)})`;
-      try {
-        const rev = await locationService.reverseGeocode(pos.latitude, pos.longitude);
-        if (rev && rev.formattedAddress) {
-          addr = rev.formattedAddress;
-        }
-      } catch (_) {}
-
-      await setCustomLocation({
-        lat: pos.latitude,
-        lng: pos.longitude,
-        name: addr,
-        formattedAddress: addr,
-        shortTitle: addr.split(',')[0],
-        source: 'BROWSER_GPS'
-      });
-      setSearchFeedback(`Pickup location updated to device GPS: ${addr}`);
-    } catch (err) {
-      setSearchFeedback('Location access unavailable or denied. Using default Karvenagar location.');
-    } finally {
+    setSearchFeedback('');
+    if (!navigator.geolocation) {
+      setSearchFeedback('Geolocation not supported by this browser.');
       setIsSearchingGps(false);
+      return;
     }
+
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = +pos.coords.latitude.toFixed(6);
+        const lng = +pos.coords.longitude.toFixed(6);
+        let addr = `GPS Location (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+
+        try {
+          const rev = await geoapifyService.reverseGeocode(lat, lng);
+          if (rev && rev.address) {
+            addr = rev.address;
+          }
+        } catch (_) {}
+
+        await setCustomLocation({
+          lat,
+          lng,
+          name: addr,
+          formattedAddress: addr,
+          shortTitle: addr.split(',')[0],
+          source: 'DEVICE_GPS'
+        });
+        setSearchFeedback(`Pickup location updated to device GPS: ${addr}`);
+        setIsSearchingGps(false);
+      },
+      (err) => {
+        console.warn('GPS error:', err);
+        setSearchFeedback('GPS permission denied or unavailable. Using default Karvenagar.');
+        setIsSearchingGps(false);
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
   };
 
   // Launch emergency dispatch (Stage 1: Ambulance to Pickup)
@@ -186,7 +226,7 @@ export const CustomerDashboard = () => {
               </h1>
             </div>
             <p className="text-slate-400 text-xs mt-0.5">
-              CorridorX Dynamic Emergency Mobility Platform
+              CorridorX Dynamic Emergency Mobility Platform • MapLibre & Geoapify
             </p>
           </div>
 
@@ -206,10 +246,56 @@ export const CustomerDashboard = () => {
         </div>
       </div>
 
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 mt-5 space-y-5">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 mt-5 space-y-4">
+
+        {/* ERROR BANNERS (Section 22) */}
+        {locationError && (
+          <div className="bg-red-950/70 border border-red-500 rounded-2xl p-3.5 flex items-center justify-between text-xs shadow-lg">
+            <div className="flex items-center gap-2.5 text-red-200">
+              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+              <span><strong>LOCATION SERVICE UNAVAILABLE:</strong> {locationError}</span>
+            </div>
+            <button
+              onClick={() => handleSearch()}
+              className="px-3 py-1 bg-red-600 hover:bg-red-500 text-white font-mono font-bold text-[11px] rounded-lg transition-colors shrink-0 ml-2"
+            >
+              [ RETRY ]
+            </button>
+          </div>
+        )}
+
+        {hospitalError && (
+          <div className="bg-red-950/70 border border-red-500 rounded-2xl p-3.5 flex items-center justify-between text-xs shadow-lg">
+            <div className="flex items-center gap-2.5 text-red-200">
+              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+              <span><strong>HOSPITAL SEARCH FAILED:</strong> {hospitalError}</span>
+            </div>
+            <button
+              onClick={retryHospitalSearch}
+              className="px-3 py-1 bg-red-600 hover:bg-red-500 text-white font-mono font-bold text-[11px] rounded-lg transition-colors shrink-0 ml-2"
+            >
+              [ RETRY ]
+            </button>
+          </div>
+        )}
+
+        {routeError && (
+          <div className="bg-amber-950/70 border border-amber-500 rounded-2xl p-3.5 flex items-center justify-between text-xs shadow-lg">
+            <div className="flex items-center gap-2.5 text-amber-200">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span><strong>ROUTE CALCULATION FAILED:</strong> {routeError}</span>
+            </div>
+            <button
+              onClick={retryRouteCalculation}
+              className="px-3 py-1 bg-amber-600 hover:bg-amber-500 text-white font-mono font-bold text-[11px] rounded-lg transition-colors shrink-0 ml-2"
+            >
+              [ RETRY ]
+            </button>
+          </div>
+        )}
         
-        {/* Simple Search Box & Use Current Location */}
-        <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow-xl">
+        {/* Responsive Search Box & Use Current Location */}
+        <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow-xl relative">
           <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
             Search Pickup Location
           </label>
@@ -218,14 +304,34 @@ export const CustomerDashboard = () => {
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
               <input
                 type="text"
-                placeholder="Search pickup location (e.g. Karvenagar, Kothrud, Deccan)..."
+                placeholder="Search any location in India (e.g. Karvenagar, Bandra, CP Delhi)..."
                 value={searchInput}
-                onChange={(e) => {
-                  setSearchInput(e.target.value);
-                  if (searchFeedback) setSearchFeedback('');
-                }}
-                className="w-full bg-slate-950 border border-slate-800 rounded-2xl pl-10 pr-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-red-500"
+                onChange={(e) => setSearchInput(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-800 rounded-2xl pl-10 pr-10 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-red-500"
               />
+              {isSearchingPlaces && (
+                <Loader2 className="w-4 h-4 text-red-400 animate-spin absolute right-3.5 top-3.5" />
+              )}
+
+              {/* Autocomplete Dropdown */}
+              {suggestions.length > 0 && (
+                <div className="absolute top-full left-0 right-0 mt-2 bg-slate-950 border border-slate-800 rounded-2xl shadow-2xl z-50 overflow-hidden divide-y divide-slate-800/80 max-h-64 overflow-y-auto">
+                  {suggestions.map((item, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => handleSelectPlace(item)}
+                      className="w-full text-left p-3 hover:bg-slate-900 flex items-start gap-2.5 transition-colors"
+                    >
+                      <MapPin className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                      <div>
+                        <div className="text-xs font-bold text-white line-clamp-1">{item.shortTitle || item.name}</div>
+                        <div className="text-[11px] text-slate-400 line-clamp-1">{item.address || item.name}</div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
             
             <div className="flex items-center gap-2 shrink-0">
@@ -349,48 +455,65 @@ export const CustomerDashboard = () => {
 
               {/* Hospital Cards List */}
               <div className="space-y-2.5 max-h-[310px] overflow-y-auto pr-1">
-                {nearbyHospitals.map((hosp) => {
-                  const isSelected = selectedHospital?.id === hosp.id || selectedHospital?.name === hosp.name;
-                  return (
-                    <div
-                      key={hosp.id}
-                      onClick={() => chooseHospital(hosp)}
-                      className={`cursor-pointer p-3.5 rounded-2xl border transition-all ${
-                        isSelected
-                          ? 'bg-emerald-950/40 border-emerald-500 ring-1 ring-emerald-400'
-                          : 'bg-slate-950/70 hover:bg-slate-950 border-slate-800'
-                      }`}
+                {isSearchingHospitals ? (
+                  <div className="py-8 flex flex-col items-center justify-center gap-2 text-emerald-400">
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                    <span className="text-xs font-mono">Searching nearby hospitals on Geoapify...</span>
+                  </div>
+                ) : nearbyHospitals.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-400 space-y-2">
+                    <p>No hospitals found within search radius.</p>
+                    <button
+                      onClick={retryHospitalSearch}
+                      className="px-3 py-1 bg-red-600/30 hover:bg-red-600/50 text-red-300 border border-red-500/40 rounded-lg font-mono font-bold text-[11px]"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <h4 className="text-xs font-bold text-white line-clamp-1">
-                            {hosp.name}
-                          </h4>
-                          <p className="text-[11px] text-slate-400 line-clamp-1 mt-0.5">
-                            {hosp.address}
-                          </p>
+                      [ RETRY HOSPITAL SEARCH ]
+                    </button>
+                  </div>
+                ) : (
+                  nearbyHospitals.map((hosp) => {
+                    const isSelected = selectedHospital?.id === hosp.id || selectedHospital?.name === hosp.name;
+                    return (
+                      <div
+                        key={hosp.id}
+                        onClick={() => chooseHospital(hosp)}
+                        className={`cursor-pointer p-3.5 rounded-2xl border transition-all ${
+                          isSelected
+                            ? 'bg-emerald-950/40 border-emerald-500 ring-1 ring-emerald-400'
+                            : 'bg-slate-950/70 hover:bg-slate-950 border-slate-800'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <h4 className="text-xs font-bold text-white line-clamp-1">
+                              {hosp.name}
+                            </h4>
+                            <p className="text-[11px] text-slate-400 line-clamp-1 mt-0.5">
+                              {hosp.address}
+                            </p>
+                          </div>
+                          {isSelected && (
+                            <span className="w-5 h-5 rounded-full bg-emerald-500 text-slate-950 flex items-center justify-center shrink-0">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                            </span>
+                          )}
                         </div>
-                        {isSelected && (
-                          <span className="w-5 h-5 rounded-full bg-emerald-500 text-slate-950 flex items-center justify-center shrink-0">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                          </span>
-                        )}
-                      </div>
 
-                      <div className="mt-2.5 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px] font-mono">
-                        <span className="text-emerald-400 font-bold">
-                          {hosp.distanceKm} km
-                        </span>
-                        <span className="text-slate-400">
-                          ~{hosp.etaMinutes} min
-                        </span>
-                        <span className="text-slate-300 font-medium">
-                          Emergency Services Available
-                        </span>
+                        <div className="mt-2.5 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px] font-mono">
+                          <span className="text-emerald-400 font-bold">
+                            {hosp.distanceKm} km
+                          </span>
+                          <span className="text-slate-400">
+                            ~{hosp.etaMinutes} min
+                          </span>
+                          <span className="text-slate-300 font-medium">
+                            Emergency Services Available
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })
+                )}
               </div>
 
               {/* Available Ambulances Section (Sections 2, 4, 5 & 23) */}
