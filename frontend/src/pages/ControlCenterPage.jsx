@@ -38,6 +38,8 @@ export const ControlCenterPage = () => {
   const isPickupPhase = tripStage === 'PICKUP_STAGE';
   const isArrivedHospital = tripStatus === 'ARRIVED_AT_HOSPITAL' || tripStatus === 'COMPLETED';
   const activeNodesCount = nodes.filter(n => n.status === 'ACTIVE' || n.status === 'PREPARING').length;
+  const currentActiveNode = nodes.find(n => n.status === 'ACTIVE');
+  const nextPreparingNode = nodes.find(n => n.status === 'PREPARING');
 
   return (
     <div className="min-h-screen bg-slate-950 text-white flex flex-col">
@@ -63,6 +65,20 @@ export const ControlCenterPage = () => {
           </div>
 
           <div className="flex items-center gap-2 font-mono text-xs">
+            {/* Active / Preparing Junction HUD */}
+            {!isArrivedHospital && !isPickupPhase && (
+              <div className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-950/40 border border-red-500/40 text-red-300">
+                <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
+                <span className="text-slate-400">ACTIVE JCT:</span>
+                <span className="font-bold text-white">{currentActiveNode?.id || 'SYNCHRONIZING'}</span>
+                {nextPreparingNode && (
+                  <span className="text-amber-400 text-[10px] ml-1.5 border-l border-red-800/80 pl-2">
+                    NEXT: {nextPreparingNode.id}
+                  </span>
+                )}
+              </div>
+            )}
+
             <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800">
               <span className={`w-2 h-2 rounded-full ${
                 isArrivedHospital 

@@ -33,6 +33,10 @@ export const AmbulanceOperatorDashboard = () => {
     pauseSimulation,
     stepForwardSimulation,
     currentSpeedKmh,
+    currentHeading,
+    routeDeviation,
+    isRouteDeviated,
+    nodes = [],
     distanceToPickup,
     etaToPickup,
     distanceToHospital,
@@ -168,11 +172,11 @@ export const AmbulanceOperatorDashboard = () => {
             </div>
 
             {/* In-cockpit Telemetry Status */}
-            <div className="bg-slate-900 p-3.5 rounded-2xl border border-slate-800 flex items-center justify-between text-xs">
-              <div className="flex items-center gap-2.5">
+            <div className="bg-slate-900 p-4 rounded-2xl border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-3">
                 {isArrivedHospital ? (
                   <>
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                    <CheckCircle2 className="w-5 h-5 text-emerald-400" />
                     <div>
                       <span className="text-[10px] font-mono text-emerald-400 font-bold uppercase">MISSION COMPLETED • CORRIDOR RELEASED</span>
                       <p className="text-slate-300 font-medium">All traffic signals restored to regular cycle</p>
@@ -180,15 +184,19 @@ export const AmbulanceOperatorDashboard = () => {
                   </>
                 ) : isHospitalPhase ? (
                   <>
-                    <Radio className="w-4 h-4 text-red-500 animate-spin" />
+                    <Radio className="w-5 h-5 text-red-500 animate-spin" />
                     <div>
                       <span className="text-[10px] font-mono text-red-400 font-bold uppercase">TRAFFIC LIGHT OVERRIDE ACTIVE</span>
-                      <p className="text-slate-200 font-medium">Green wave priority clearing intersections to trauma bay</p>
+                      <p className="text-slate-200 font-medium">
+                        {nodes.find(n => n.status === 'ACTIVE')
+                          ? `CURRENT: ${nodes.find(n => n.status === 'ACTIVE')?.id} (ACTIVE GREEN)`
+                          : `APPROACHING: ${nodes.find(n => n.status === 'PREPARING')?.id || 'NEXT JUNCTION'} (PREPARING)`}
+                      </p>
                     </div>
                   </>
                 ) : (
                   <>
-                    <div className="w-2.5 h-2.5 rounded-full bg-blue-400" />
+                    <div className="w-3 h-3 rounded-full bg-blue-400 animate-pulse" />
                     <div>
                       <span className="text-[10px] font-mono text-blue-400 font-bold uppercase">DISPATCH PHASE • CORRIDOR STANDBY</span>
                       <p className="text-slate-300 font-medium">Traffic signals will preempt once patient is onboard</p>
@@ -196,8 +204,27 @@ export const AmbulanceOperatorDashboard = () => {
                   </>
                 )}
               </div>
-              <div className="text-right font-mono">
-                <span className="text-sm font-black text-emerald-400">{currentSpeedKmh} KM/H</span>
+
+              {/* Smart-EVP Telemetry Metrics */}
+              <div className="flex items-center gap-3 font-mono text-xs">
+                {/* Route Deviation Indicator */}
+                <div className={`px-2.5 py-1 rounded-lg border font-bold text-[11px] flex items-center gap-1.5 ${
+                  isRouteDeviated 
+                    ? 'bg-amber-950/40 text-amber-300 border-amber-500/50' 
+                    : 'bg-slate-950 text-emerald-400 border-slate-800'
+                }`}>
+                  <span>{isRouteDeviated ? '⚠️ ROUTE DEVIATION' : '✓ ON ROUTE'}</span>
+                </div>
+
+                {/* Heading */}
+                <div className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">
+                  HDG: <strong className="text-white">{currentHeading}°</strong>
+                </div>
+
+                {/* Speed */}
+                <div className="px-3 py-1 rounded-lg bg-slate-950 border border-slate-800">
+                  <span className="text-sm font-black text-emerald-400">{currentSpeedKmh} KM/H</span>
+                </div>
               </div>
             </div>
           </div>

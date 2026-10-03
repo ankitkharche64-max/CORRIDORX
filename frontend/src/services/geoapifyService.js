@@ -21,15 +21,16 @@ export const hasGeoapifyKey = () => {
 
 /**
  * Returns a high-performance MapLibre GL style JSON URL
+ * Prioritizes high geographic clarity, consumer-grade light navigation basemap.
  */
 export const getMapLibreStyleUrl = () => {
   const apiKey = getGeoapifyApiKey();
   if (apiKey && apiKey.trim().length > 8 && !apiKey.includes('YOUR_GEOAPIFY_KEY')) {
-    // Geoapify tactical dark matter style for emergency response
-    return `https://maps.geoapify.com/v1/styles/dark-matter-purple-roads/style.json?apiKey=${apiKey}`;
+    // Geoapify OSM-Bright style: vibrant road hierarchy, buildings, parks, water, readable typography
+    return `https://maps.geoapify.com/v1/styles/osm-bright/style.json?apiKey=${apiKey}`;
   }
-  // Compatible standard vector dark style fallback if no Geoapify key configured yet
-  return 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
+  // Standard vector high-contrast light navigation style (Carto Voyager)
+  return 'https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json';
 };
 
 export class GeoapifyError extends Error {
