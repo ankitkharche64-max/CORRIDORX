@@ -385,8 +385,14 @@ export const EmergencyProvider = ({ children }) => {
           setDistanceToPickupTotal(routeData.distanceKm);
           setEtaToPickupTotal(routeData.etaMinutes);
           setPickupWaypoints(routeData.pathPoints);
+          const dynPickupNodes = corridorService.generateCorridorNodesFromRoute(
+            routeData.pathPoints, 
+            pickupLoc.shortTitle || pickupLoc.name || 'Patient Pickup', 
+            1
+          );
           if (tripStage === 'PICKUP_STAGE') {
             setActiveWaypoints(routeData.pathPoints);
+            setNodes(dynPickupNodes);
           }
           return;
         }
@@ -403,8 +409,14 @@ export const EmergencyProvider = ({ children }) => {
     setPickupWaypoints(fallbackPath);
     setDistanceToPickupTotal(amb.distanceKm || 1.2);
     setEtaToPickupTotal(amb.etaMinutes || 4);
+    const dynPickupNodes = corridorService.generateCorridorNodesFromRoute(
+      fallbackPath, 
+      pickupLoc.shortTitle || pickupLoc.name || 'Patient Pickup', 
+      1
+    );
     if (tripStage === 'PICKUP_STAGE') {
       setActiveWaypoints(fallbackPath);
+      setNodes(dynPickupNodes);
     }
   };
 
@@ -426,9 +438,13 @@ export const EmergencyProvider = ({ children }) => {
           setDistanceToHospitalTotal(routeData.distanceKm);
           setEtaToHospitalTotal(routeData.etaMinutes);
           setHospitalWaypoints(routeData.pathPoints);
-          const dynNodes = corridorService.generateCorridorNodesFromRoute(routeData.pathPoints, hosp.name);
-          setNodes(dynNodes);
+          const dynHospitalNodes = corridorService.generateCorridorNodesFromRoute(
+            routeData.pathPoints, 
+            hosp.name || 'Hospital Trauma Bay', 
+            2
+          );
           if (tripStage === 'HOSPITAL_STAGE') {
+            setNodes(dynHospitalNodes);
             setActiveWaypoints(routeData.pathPoints);
           }
           return;
@@ -449,9 +465,13 @@ export const EmergencyProvider = ({ children }) => {
     setHospitalWaypoints(fallbackHospPath);
     setDistanceToHospitalTotal(hosp.distanceKm || 2.8);
     setEtaToHospitalTotal(hosp.etaMinutes || 6);
-    const dynNodes = corridorService.generateCorridorNodesFromRoute(fallbackHospPath, hosp.name);
-    setNodes(dynNodes);
+    const dynHospitalNodes = corridorService.generateCorridorNodesFromRoute(
+      fallbackHospPath, 
+      hosp.name || 'Hospital Trauma Bay', 
+      2
+    );
     if (tripStage === 'HOSPITAL_STAGE') {
+      setNodes(dynHospitalNodes);
       setActiveWaypoints(fallbackHospPath);
     }
   };
@@ -551,17 +571,15 @@ export const EmergencyProvider = ({ children }) => {
   // CORRIDOR STATE MACHINE (SMART-EVP ADAPTIVE JUNCTION ALGORITHM)
   // Evaluates Approach Bearing, Distance, Heading & ETA
   // -------------------------------------------------------------
+  // -------------------------------------------------------------
+  // CORRIDOR STATE MACHINE (SMART-EVP ADAPTIVE JUNCTION ALGORITHM)
+  // Operates during BOTH Phase 1 (Ambulance -> Pickup) & Phase 2 (Pickup -> Hospital)
+  // -------------------------------------------------------------
   const updateCorridorStateForPosition = (currIndex, arrivedFlag = false) => {
-    if (tripStage !== 'HOSPITAL_STAGE') {
-      // While in pickup phase, corridor is STANDBY. No green wave active.
-      setCorridorStatus('STANDBY');
-      setNodes(prev => prev.map(n => ({ ...n, status: 'UPCOMING' })));
-      return;
-    }
+    if (!activeWaypoints || activeWaypoints.length === 0 || !nodes || nodes.length === 0) return;
 
-    if (!hospitalWaypoints || hospitalWaypoints.length === 0 || !nodes || nodes.length === 0) return;
-
-    if (arrivedFlag || tripStatus === 'ARRIVED_AT_HOSPITAL' || tripStatus === 'COMPLETED') {
+    if (arrivedFlag && tripStage === 'HOSPITAL_STAGE') {
+      // Reached final hospital trauma bay!
       setCorridorStatus('RELEASED');
       setCurrentSpeedKmh(0);
       const allNormalized = nodes.map(node => ({
@@ -575,25 +593,44 @@ export const EmergencyProvider = ({ children }) => {
       return;
     }
 
+    if (arrivedFlag && tripStage === 'PICKUP_STAGE') {
+      // Reached pickup location: do NOT release corridor, junctions normalize as passed
+      setCorridorStatus('ACTIVE');
+      setCurrentSpeedKmh(0);
+      const ambPos = activeWaypoints[currIndex] || pickupLocation;
+      const ambulanceTelemetry = {
+        lat: ambPos.lat,
+        lng: ambPos.lng,
+        speedKmh: 0,
+        heading: 0,
+        currentIndex: currIndex,
+        isArrivedAtHospital: false
+      };
+      const updatedNodes = corridorService.evaluateJunctionStates(nodes, ambulanceTelemetry, activeWaypoints);
+      setNodes(updatedNodes);
+      return;
+    }
+
+    // Active moving emergency corridor
     setCorridorStatus('ACTIVE');
-    const ambPos = hospitalWaypoints[currIndex];
+    const ambPos = activeWaypoints[currIndex];
     if (!ambPos) return;
 
     // Calculate heading from current to next waypoint
-    const nextWp = hospitalWaypoints[Math.min(currIndex + 1, hospitalWaypoints.length - 1)];
+    const nextWp = activeWaypoints[Math.min(currIndex + 1, activeWaypoints.length - 1)];
     const currentHeading = corridorService.calculateBearing(ambPos.lat, ambPos.lng, nextWp.lat, nextWp.lng);
 
     const ambulanceTelemetry = {
       lat: ambPos.lat,
       lng: ambPos.lng,
-      speedKmh: currentSpeedKmh || 48,
+      speedKmh: currentSpeedKmh || (tripStage === 'PICKUP_STAGE' ? 44 : 50),
       heading: currentHeading,
       currentIndex: currIndex,
       isArrivedAtHospital: false
     };
 
-    // Use Smart-EVP Adaptive Junction Algorithm
-    const updatedNodes = corridorService.evaluateJunctionStates(nodes, ambulanceTelemetry, hospitalWaypoints);
+    // Use Smart-EVP Adaptive Junction Algorithm against current active route
+    const updatedNodes = corridorService.evaluateJunctionStates(nodes, ambulanceTelemetry, activeWaypoints);
     setNodes(updatedNodes);
 
     setBoards(prev => prev.map(board => {
@@ -612,17 +649,19 @@ export const EmergencyProvider = ({ children }) => {
     if (isSimulating) {
       simulationTimerRef.current = setInterval(() => {
         if (tripStage === 'PICKUP_STAGE') {
-          // Driving along pickupWaypoints to patient
+          // Driving along pickupWaypoints to patient with Corridor Active ahead of ambulance
           setSimulationIndex(prev => {
             if (prev < pickupWaypoints.length - 1) {
               const nextIdx = prev + 1;
+              updateCorridorStateForPosition(nextIdx, false);
               setCurrentSpeedKmh(Math.floor(40 + Math.random() * 12));
               return nextIdx;
             } else {
-              // Reached pickup location!
+              // Reached pickup location! Keep corridor ready for patient boarding
               setIsSimulating(false);
               setTripStatus('ARRIVED_AT_PICKUP');
               setCurrentSpeedKmh(0);
+              updateCorridorStateForPosition(pickupWaypoints.length - 1, true);
               return prev;
             }
           });
@@ -699,27 +738,35 @@ export const EmergencyProvider = ({ children }) => {
   // STAGE TRANSITIONS & JOURNEY CONTROLS
   // -------------------------------------------------------------
 
-  // STAGE 1 START: Dispatch ambulance to pickup location
+  // STAGE 1 START: Dispatch ambulance to pickup location (CORRIDOR ACTIVATES IMMEDIATELY FOR AMBULANCE)
   const startPickupJourney = () => {
     setTripStage('PICKUP_STAGE');
     setTripStatus('EN_ROUTE_TO_PICKUP');
-    setCorridorStatus('STANDBY'); // No corridor yet
+    setCorridorStatus('ACTIVE'); // Active corridor created for the ambulance immediately!
     setActiveWaypoints(pickupWaypoints);
     setSimulationIndex(0);
     setCurrentSpeedKmh(45);
     setIsSimulating(true);
+    // Initialize corridor junction evaluation for pickup route
+    const dynPickupNodes = corridorService.generateCorridorNodesFromRoute(
+      pickupWaypoints,
+      pickup.shortTitle || pickup.name || 'Patient Pickup',
+      1
+    );
+    setNodes(dynPickupNodes);
+    updateCorridorStateForPosition(0, false);
   };
 
   const startEmergencyJourney = startPickupJourney;
 
-  // STAGE 1 -> STAGE 2 TRANSITION: Patient Picked Up
+  // STAGE 1 -> STAGE 2 TRANSITION: Patient Picked Up (CORRIDOR CONTINUES, DESTINATION BECOMES HOSPITAL)
   const handlePatientPickedUp = () => {
     setTripStatus('PATIENT_ONBOARD');
-    setCorridorStatus('PREPARING');
+    setCorridorStatus('ACTIVE'); // Corridor does NOT reset
     setCurrentSpeedKmh(0);
   };
 
-  // STAGE 2 START: Ambulance travels to hospital + CorridorX activates!
+  // STAGE 2 START: Ambulance travels to hospital + Corridor continues along hospital route
   const startHospitalJourney = () => {
     setTripStage('HOSPITAL_STAGE');
     setTripStatus('EN_ROUTE_TO_HOSPITAL');
@@ -728,6 +775,13 @@ export const EmergencyProvider = ({ children }) => {
     setSimulationIndex(0);
     setCurrentSpeedKmh(50);
     setIsSimulating(true);
+    // Generate Phase 2 hospital route junctions (J-05..J-08)
+    const dynHospitalNodes = corridorService.generateCorridorNodesFromRoute(
+      hospitalWaypoints,
+      selectedHospital?.name || 'Hospital Trauma Bay',
+      2
+    );
+    setNodes(dynHospitalNodes);
     updateCorridorStateForPosition(0, false);
   };
 

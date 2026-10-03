@@ -357,7 +357,8 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
   }, [isPickupStage, availableAmbulances, selectedAmbulance?.id]);
 
   // -------------------------------------------------------------
-  // 8. CORRIDOR JUNCTION NODES (STAGE 2 ONLY)
+  // -------------------------------------------------------------
+  // 8. CORRIDOR JUNCTION NODES (ACTIVE DURING BOTH PHASES 1 & 2)
   // -------------------------------------------------------------
   useEffect(() => {
     const map = mapRef.current;
@@ -367,7 +368,7 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
     nodeMarkersRef.current.forEach(m => m.remove());
     nodeMarkersRef.current = [];
 
-    if (!isPickupStage && Array.isArray(nodes)) {
+    if (Array.isArray(nodes) && nodes.length > 0) {
       nodes.forEach(node => {
         // Junction Traffic Light marker (🚦)
         const isAct = node.status === 'ACTIVE';
@@ -377,9 +378,9 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
 
         // ACTIVE = Pulsing Red/Amber, PREPARING = Warning Amber, PASSED/NORMALIZED = Green
         const signalColor = isAct ? '#ef4444' : (isPrep ? '#f59e0b' : (isNorm || isPass ? '#10b981' : '#64748b'));
-        const signalBg = isAct ? 'bg-red-500' : (isPrep ? 'bg-amber-500' : (isNorm || isPass ? 'bg-emerald-500' : 'bg-slate-700'));
         const pulse = isAct ? '<div style="position: absolute; inset: -5px; border-radius: 9999px; background: rgba(239,68,68,0.5); animation: ping 1.2s infinite;"></div>' : '';
 
+        const el = document.createElement('div');
         el.className = `cx-node-${node.id}`;
         el.innerHTML = `
           <div style="position: relative; display: flex; flex-direction: column; align-items: center; transform: translate(-50%, -50%); cursor: pointer;">
@@ -400,7 +401,7 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
         nodeMarkersRef.current.push(m);
       });
     }
-  }, [isPickupStage, nodes]);
+  }, [nodes]);
 
   const isArrived = tripStatus === 'ARRIVED_AT_HOSPITAL' || tripStatus === 'COMPLETED';
 
@@ -410,11 +411,13 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
       {/* Clean Consumer Navigation Telemetry Header */}
       <div className="bg-white/95 backdrop-blur-md px-4 py-2.5 border-b border-slate-200 flex items-center justify-between z-10 text-xs shadow-sm">
         <div className="flex items-center gap-2">
-          <span className={`w-2.5 h-2.5 rounded-full ${!isArrived && tripStage === 'HOSPITAL_STAGE' && corridorStatus === 'ACTIVE' ? 'bg-red-500 animate-ping' : (isArrived ? 'bg-emerald-500' : 'bg-blue-600')}`} />
+          <span className={`w-2.5 h-2.5 rounded-full ${!isArrived && corridorStatus === 'ACTIVE' ? 'bg-red-500 animate-ping' : (isArrived ? 'bg-emerald-500' : 'bg-blue-600')}`} />
           <span className="font-sans font-bold text-slate-800 text-[12px]">
-            {tripStage === 'PICKUP_STAGE'
-              ? (tripStatus === 'ARRIVED_AT_PICKUP' ? 'PICKUP REACHED • PATIENT BOARDING' : 'AMBULANCE DISPATCHED TO YOU • CORRIDOR STANDBY')
-              : (isArrived ? 'DESTINATION REACHED • CORRIDOR RELEASED • SIGNALS NORMALIZED' : 'EMERGENCY CORRIDOR • GREEN WAVE ACTIVE')}
+            {isArrived 
+              ? 'DESTINATION REACHED • CORRIDOR RELEASED • SIGNALS NORMALIZED' 
+              : (tripStage === 'PICKUP_STAGE'
+                  ? (tripStatus === 'ARRIVED_AT_PICKUP' ? 'PICKUP REACHED • PATIENT BOARDING • CORRIDOR ACTIVE' : 'EMERGENCY CORRIDOR • GREEN WAVE TO PICKUP')
+                  : 'EMERGENCY CORRIDOR • GREEN WAVE TO HOSPITAL')}
           </span>
           {/* Smart-EVP Route Deviation Warning */}
           {isRouteDeviated ? (
@@ -442,8 +445,8 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
       {/* Main MapLibre GL Canvas */}
       <div ref={mapContainerRef} className="flex-1 w-full h-full relative" />
 
-      {/* Floating Corridor Status Key: Only displayed during Stage 2 corridor active transit */}
-      {tripStage === 'HOSPITAL_STAGE' && !isArrived && (
+      {/* Floating Corridor Status Key: Displayed during both Phase 1 & Phase 2 active ambulance emergency transit */}
+      {corridorStatus === 'ACTIVE' && !isArrived && (
         <div className="absolute top-14 right-4 z-[400] bg-white/95 backdrop-blur-md border border-slate-200/90 p-2.5 rounded-2xl shadow-xl text-xs space-y-1.5 pointer-events-auto hidden sm:block">
           <div className="font-bold text-[10px] text-slate-600 tracking-wider uppercase mb-1 flex items-center justify-between gap-2 border-b border-slate-100 pb-1">
             <span>Signal Preemption</span>

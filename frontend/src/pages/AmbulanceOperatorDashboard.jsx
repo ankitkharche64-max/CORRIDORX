@@ -196,10 +196,14 @@ export const AmbulanceOperatorDashboard = () => {
                   </>
                 ) : (
                   <>
-                    <div className="w-3 h-3 rounded-full bg-blue-400 animate-pulse" />
+                    <Radio className="w-5 h-5 text-blue-400 animate-spin" />
                     <div>
-                      <span className="text-[10px] font-mono text-blue-400 font-bold uppercase">DISPATCH PHASE • CORRIDOR STANDBY</span>
-                      <p className="text-slate-300 font-medium">Traffic signals will preempt once patient is onboard</p>
+                      <span className="text-[10px] font-mono text-blue-400 font-bold uppercase">CORRIDOR ACTIVE • DISPATCH TO PATIENT</span>
+                      <p className="text-slate-200 font-medium">
+                        {nodes.find(n => n.status === 'ACTIVE')
+                          ? `CURRENT: ${nodes.find(n => n.status === 'ACTIVE')?.id} (ACTIVE GREEN WAVE)`
+                          : `APPROACHING: ${nodes.find(n => n.status === 'PREPARING')?.id || 'NEXT JUNCTION'} (PREPARING)`}
+                      </p>
                     </div>
                   </>
                 )}

@@ -11,27 +11,23 @@ export const CorridorTimeline = () => {
     <div className="bg-slate-900/90 backdrop-blur-md border border-slate-800 rounded-2xl p-4 shadow-xl">
       <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-800">
         <div className="flex items-center gap-2">
-          <div className={`p-1.5 rounded-lg border ${
-            isPickupPhase 
-              ? 'bg-slate-800 text-slate-400 border-slate-700'
-              : 'bg-red-500/10 text-red-400 border-red-500/20'
-          }`}>
-            <Zap className={`w-4 h-4 ${isPickupPhase ? '' : 'animate-pulse'}`} />
+          <div className="p-1.5 rounded-lg border bg-red-500/10 text-red-400 border-red-500/20">
+            <Zap className={`w-4 h-4 ${isSimulating ? 'animate-pulse' : ''}`} />
           </div>
           <div>
             <h3 className="text-sm font-bold text-white tracking-tight">
-              {isPickupPhase ? 'Corridor Standby • Awaiting Patient Pickup' : 'Dynamic Corridor Propagation'}
+              {isPickupPhase ? 'Emergency Corridor Active • Dispatch to Patient' : 'Emergency Corridor Active • Transit to Trauma Bay'}
             </h3>
             <p className="text-[11px] text-slate-400">
               {isPickupPhase 
-                ? 'Traffic signals will engage priority green wave once patient is onboard' 
-                : 'Roadside Traffic Lights & LED Gantry Pre-emption Active'}
+                ? 'Traffic signals clearing intersections ahead of ambulance towards pickup point' 
+                : 'Roadside Traffic Lights & LED Gantry Pre-emption Active towards Hospital'}
             </p>
           </div>
         </div>
         <div className="flex items-center gap-2 text-[11px] font-mono">
           <span className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
-            {isPickupPhase ? 'STAGE 1: PICKUP' : `${nodes.filter(n => n.status === 'PASSED').length}/${nodes.length} Cleared`}
+            {isPickupPhase ? `PHASE 1: ${nodes.filter(n => n.status === 'PASSED' || n.status === 'NORMALIZED').length}/${nodes.length} Cleared` : `PHASE 2: ${nodes.filter(n => n.status === 'PASSED' || n.status === 'NORMALIZED').length}/${nodes.length} Cleared`}
           </span>
         </div>
       </div>

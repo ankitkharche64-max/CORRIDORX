@@ -49,7 +49,7 @@ export function calculateBearing(lat1, lon1, lat2, lon2) {
  * Detects significant road turns / direction changes along the polyline,
  * ensuring junctions are logically anchored on roads and spaced out sensibly.
  */
-export function generateJunctionsFromRoute(waypoints, hospitalName = 'Hospital Trauma Bay') {
+export function generateJunctionsFromRoute(waypoints, targetName = 'Target Destination', stagePrefix = 1) {
   if (!waypoints || waypoints.length < 2) return [];
 
   const totalPoints = waypoints.length;
@@ -69,7 +69,7 @@ export function generateJunctionsFromRoute(waypoints, hospitalName = 'Hospital T
     }
   }
 
-  // Pick 4 to 5 well-spaced junctions along the actual route
+  // Pick 4 well-spaced junctions along the actual route
   const targetCount = 4;
   let selectedIndices = [];
 
@@ -79,7 +79,7 @@ export function generateJunctionsFromRoute(waypoints, hospitalName = 'Hospital T
       selectedIndices.push(candidateIndices[k * stride]);
     }
   } else {
-    // If route is very straight, distribute points along actual waypoints
+    // If route is straight, distribute points along actual waypoints
     const step = Math.max(1, Math.floor(totalPoints / (targetCount + 1)));
     for (let k = 1; k <= targetCount; k++) {
       selectedIndices.push(Math.min(k * step, totalPoints - 1));
@@ -88,28 +88,36 @@ export function generateJunctionsFromRoute(waypoints, hospitalName = 'Hospital T
 
   // Ensure unique, strictly sorted indices
   selectedIndices = [...new Set(selectedIndices)].sort((a, b) => a - b);
-  // Ensure the final junction is near or at the hospital emergency gate
+  // Ensure the final junction is near or at the destination approach
   if (selectedIndices[selectedIndices.length - 1] < totalPoints - 1) {
     selectedIndices[selectedIndices.length - 1] = totalPoints - 1;
   }
 
-  const junctionNames = [
-    'Arterial Corridor Inflow Junction',
-    'Major Avenue Cross-Intersection',
-    'Trauma Expressway Interchange',
-    `${hospitalName} Emergency Approach Junction`,
-    `${hospitalName} Trauma Bay Gate`
+  const junctionNames = stagePrefix === 1 ? [
+    'Ambulance Station Feeder Junction',
+    'Arterial Inflow Cross-Intersection',
+    'Pickup Area Preemption Point',
+    `Approach to ${targetName}`
+  ] : [
+    'Patient Evacuation Feeder Junction',
+    'Main Expressway Crossing',
+    'Hospital Trauma Route Corridor',
+    `${targetName} Emergency Bay Gate`
   ];
+
+  const baseSequence = stagePrefix === 1 ? 0 : 4;
 
   return selectedIndices.map((wpIndex, idx) => {
     const wp = waypoints[wpIndex];
     const prevWp = waypoints[Math.max(0, wpIndex - 1)];
     const approachBearing = Math.round(calculateBearing(prevWp.lat, prevWp.lng, wp.lat, wp.lng));
+    const seqNum = baseSequence + idx + 1;
+    const formattedId = seqNum < 10 ? `J-0${seqNum}` : `J-${seqNum}`;
 
     return {
-      id: `J-0${idx + 1}`,
-      name: junctionNames[idx] || `Emergency Corridor Junction ${idx + 1}`,
-      sequence: idx + 1,
+      id: formattedId,
+      name: junctionNames[idx] || `Emergency Corridor Junction ${seqNum}`,
+      sequence: seqNum,
       lat: wp.lat,
       lng: wp.lng,
       location: { lat: wp.lat, lng: wp.lng },
