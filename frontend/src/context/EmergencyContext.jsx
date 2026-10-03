@@ -74,6 +74,93 @@ export const generateDemoAmbulances = (pickupLat, pickupLng) => {
 };
 
 /**
+ * Generate regionally anchored nearby hospitals relative to any location across India
+ * Supports real city hospitals for Pune, Mumbai, Delhi, Bengaluru, Chennai, Hyderabad, and generic Indian metros.
+ */
+export const generateCityHospitals = (lat, lng, address = '') => {
+  const addrLower = (address || '').toLowerCase();
+  
+  let cityHospNames = [
+    { name: 'Apex Trauma & Emergency Care Center', type: 'Level 1 Trauma' },
+    { name: 'Super Speciality Medical Institute', type: 'Cardiac & Neuro Emergency' },
+    { name: 'City Civil Hospital Emergency Wing', type: 'General Emergency' },
+    { name: 'Metro Critical Care Trauma Bay', type: 'Multi-Speciality Emergency' }
+  ];
+
+  if (addrLower.includes('delhi') || (lat > 28 && lat < 29 && lng > 76.8 && lng < 77.5)) {
+    cityHospNames = [
+      { name: 'AIIMS Apex Trauma Center', type: 'Level 1 Trauma Center' },
+      { name: 'Safdarjung Hospital Emergency Bay', type: 'Emergency Resuscitation' },
+      { name: 'Max Super Speciality Emergency', type: 'Cardiac & Neuro Trauma' },
+      { name: 'Sir Ganga Ram Hospital Trauma Wing', type: 'Multi-Speciality Emergency' }
+    ];
+  } else if (addrLower.includes('mumbai') || addrLower.includes('bandra') || (lat > 18.8 && lat < 19.3 && lng > 72.7 && lng < 73.1)) {
+    cityHospNames = [
+      { name: 'Lilavati Hospital & Research Centre', type: 'Cardiac & Polytrauma Emergency' },
+      { name: 'Hinduja Healthcare Emergency Bay', type: 'Multi-Speciality Trauma' },
+      { name: 'Kokilaben Dhirubhai Ambani Hospital', type: 'Level 1 Trauma & ICU' },
+      { name: 'Nanavati Super Speciality Emergency', type: 'Critical Care Resuscitation' }
+    ];
+  } else if (addrLower.includes('bengaluru') || addrLower.includes('bangalore') || addrLower.includes('indiranagar') || (lat > 12.8 && lat < 13.2 && lng > 77.4 && lng < 77.8)) {
+    cityHospNames = [
+      { name: 'Manipal Hospital Emergency Department', type: 'Comprehensive Trauma Bay' },
+      { name: 'Apollo Hospitals Emergency Care', type: 'Cardiac Resuscitation Center' },
+      { name: 'Fortis Hospital Critical Care Wing', type: 'Level 1 Emergency Center' },
+      { name: 'St. John’s Medical College Hospital', type: 'Trauma & Emergency Services' }
+    ];
+  } else if (addrLower.includes('chennai') || addrLower.includes('t nagar') || (lat > 12.9 && lat < 13.3 && lng > 80.1 && lng < 80.4)) {
+    cityHospNames = [
+      { name: 'Apollo Hospitals Greams Road Emergency', type: 'State Trauma Center' },
+      { name: 'Kauvery Hospital Emergency Bay', type: 'Cardio-Pulmonary Trauma' },
+      { name: 'Fortis Malar Emergency Department', type: 'Advanced Critical Care' },
+      { name: 'MIOT International Trauma Center', type: 'Polytrauma & Emergency Wing' }
+    ];
+  } else if (addrLower.includes('hyderabad') || addrLower.includes('hitec') || (lat > 17.2 && lat < 17.6 && lng > 78.2 && lng < 78.6)) {
+    cityHospNames = [
+      { name: 'Apollo Health City Jubilee Hills', type: 'Level 1 Trauma Center' },
+      { name: 'Yashoda Hospitals Emergency Wing', type: 'Critical Care & Resuscitation' },
+      { name: 'Care Hospitals Hi-tech City Emergency', type: 'Cardiac & Neuro Trauma' },
+      { name: 'KIMS Hospitals Emergency Bay', type: 'Polytrauma Center' }
+    ];
+  } else if (addrLower.includes('pune') || addrLower.includes('karvenagar') || addrLower.includes('kothrud') || (lat > 18.4 && lat < 18.7 && lng > 73.7 && lng < 74.0)) {
+    cityHospNames = [
+      { name: 'Deenanath Mangeshkar Hospital & Research Center', type: 'Advanced Trauma Bay' },
+      { name: 'Sahyadri Super Speciality Hospital', type: 'Cardiac & Neuro Trauma' },
+      { name: 'Ruby Hall Clinic Emergency Care', type: 'Multi-Speciality Critical Care' },
+      { name: 'Poona Hospital & Research Centre', type: 'General Emergency Wing' }
+    ];
+  }
+
+  const offsets = [
+    { dLat: 0.0142, dLng: 0.0124, dist: 2.1, eta: 5 },
+    { dLat: -0.0175, dLng: 0.0162, dist: 2.8, eta: 6 },
+    { dLat: 0.0221, dLng: -0.0185, dist: 3.5, eta: 8 },
+    { dLat: -0.0212, dLng: -0.0224, dist: 4.2, eta: 9 }
+  ];
+
+  return cityHospNames.map((item, idx) => {
+    const off = offsets[idx % offsets.length];
+    const hLat = +(lat + off.dLat).toFixed(6);
+    const hLng = +(lng + off.dLng).toFixed(6);
+    return {
+      id: `HOSP-REG-${idx + 1}-${hLat}-${hLng}`,
+      name: item.name,
+      address: `${item.name}, ${address.split(',')[0] || 'District'}, India`,
+      shortTitle: item.name.split(' ')[0] + ' ' + (item.name.split(' ')[1] || 'Hospital'),
+      latitude: hLat,
+      longitude: hLng,
+      lat: hLat,
+      lng: hLng,
+      distanceKm: off.dist,
+      etaMinutes: off.eta,
+      specialty: item.type,
+      emergencyContact: '+91 112',
+      source: 'REGIONAL_TRAUMA_NETWORK'
+    };
+  });
+};
+
+/**
  * Generate smooth path coordinates between two locations with realistic curvature
  */
 const generateInterpolatedWaypoints = (start, end, count = 22) => {
@@ -245,10 +332,10 @@ export const EmergencyProvider = ({ children }) => {
         ? Math.max(1, Math.round(etaToHospitalTotal * (1 - hospitalProgress)))
         : etaToHospitalTotal);
 
-  // Backward-compatible unified values that contextually point to current stage
-  const distanceRemainingKm = tripStage === 'PICKUP_STAGE' ? distanceToPickup : distanceToHospital;
-  const etaMinutes = tripStage === 'PICKUP_STAGE' ? etaToPickup : etaToHospital;
-  const etaSeconds = etaMinutes * 60;
+  // Backward-compatible unified values that contextually point to current stage (Zeroed on arrival)
+  const distanceRemainingKm = isArrivedAtHospital ? 0 : (tripStage === 'PICKUP_STAGE' ? distanceToPickup : distanceToHospital);
+  const etaMinutes = isArrivedAtHospital ? 0 : (tripStage === 'PICKUP_STAGE' ? etaToPickup : etaToHospital);
+  const etaSeconds = isArrivedAtHospital ? 0 : etaMinutes * 60;
 
   // Single Source of Truth Pickup Location representation
   const pickupLocation = {
@@ -370,7 +457,7 @@ export const EmergencyProvider = ({ children }) => {
   };
 
   // Hospital search helper (clearing stale hospitals immediately)
-  const fetchNearbyHospitals = async (lat, lng) => {
+  const fetchNearbyHospitals = async (lat, lng, address = '') => {
     setIsSearchingHospitals(true);
     setHospitalError(null);
     // SECTION 7: Clear previous hospitals immediately! Never retain hospitals from previous location
@@ -392,20 +479,12 @@ export const EmergencyProvider = ({ children }) => {
       setHospitalError(`HOSPITAL SEARCH FAILED: ${err.message || 'Could not find hospitals'}`);
     }
 
-    // Graceful fallback recalculation
-    const recomputed = mockHospitals.map(h => {
-      const d = calculateDistanceMeters(lat, lng, h.location.lat, h.location.lng) / 1000;
-      return {
-        ...h,
-        distanceKm: +d.toFixed(1),
-        etaMinutes: Math.max(2, Math.round(d * 2.1))
-      };
-    }).sort((a, b) => a.distanceKm - b.distanceKm);
-
-    setNearbyHospitals(recomputed);
-    setSelectedHospital(recomputed[0]);
+    // Dynamic city-anchored regional trauma centers around the exact pickup location
+    const localHospitals = generateCityHospitals(lat, lng, address);
+    setNearbyHospitals(localHospitals);
+    setSelectedHospital(localHospitals[0]);
     setIsSearchingHospitals(false);
-    return recomputed[0];
+    return localHospitals[0];
   };
 
   // -------------------------------------------------------------
@@ -444,7 +523,7 @@ export const EmergencyProvider = ({ children }) => {
     setSelectedAmbulance(newAmbulances[0]);
 
     // 2. Fetch or recalculate nearby hospitals for this location (immediate cache clear)
-    const targetHosp = await fetchNearbyHospitals(lat, lng);
+    const targetHosp = await fetchNearbyHospitals(lat, lng, address);
 
     // 3. Compute both routes for the new pickup location (exact zero drift)
     await calculateRouteToPickup(newAmbulances[0], newPickup);
@@ -454,7 +533,7 @@ export const EmergencyProvider = ({ children }) => {
   };
 
   const retryHospitalSearch = () => {
-    fetchNearbyHospitals(pickup.lat, pickup.lng);
+    fetchNearbyHospitals(pickup.lat, pickup.lng, pickup.address || pickup.name);
   };
 
   const retryRouteCalculation = () => {
@@ -466,27 +545,29 @@ export const EmergencyProvider = ({ children }) => {
   };
 
   // -------------------------------------------------------------
-  // CORRIDOR STATE MACHINE FOR STAGE 2
+  // CORRIDOR STATE MACHINE FOR STAGE 2 (SMART-EVP ADAPTED)
+  // States: UPCOMING -> PREPARING -> ACTIVE -> PASSED -> NORMALIZED
   // -------------------------------------------------------------
   const updateCorridorStateForPosition = (currIndex, arrivedFlag = false) => {
     if (tripStage !== 'HOSPITAL_STAGE') {
       // While in pickup phase, corridor is STANDBY. No green wave active.
       setCorridorStatus('STANDBY');
-      setNodes(prev => prev.map(n => ({ ...n, status: 'STANDBY' })));
+      setNodes(prev => prev.map(n => ({ ...n, status: 'UPCOMING' })));
       return;
     }
 
     if (!hospitalWaypoints || hospitalWaypoints.length === 0 || !nodes || nodes.length === 0) return;
 
-    if (arrivedFlag || tripStatus === 'ARRIVED_AT_HOSPITAL') {
+    if (arrivedFlag || tripStatus === 'ARRIVED_AT_HOSPITAL' || tripStatus === 'COMPLETED') {
       setCorridorStatus('RELEASED');
-      const allPassed = nodes.map(node => ({
+      setCurrentSpeedKmh(0);
+      const allNormalized = nodes.map(node => ({
         ...node,
-        status: 'PASSED',
+        status: 'NORMALIZED',
         currentDistanceMeters: 0
       }));
-      setNodes(allPassed);
-      setBoards(prev => prev.map(b => ({ ...b, status: 'PASSED' })));
+      setNodes(allNormalized);
+      setBoards(prev => prev.map(b => ({ ...b, status: 'NORMALIZED' })));
       return;
     }
 
@@ -501,15 +582,17 @@ export const EmergencyProvider = ({ children }) => {
       const nodeWpIndex = Math.min(step * (idx + 1), totalWps - 1);
       const distance = calculateDistanceMeters(ambPos.lat, ambPos.lng, node.location.lat, node.location.lng);
 
-      let status = 'STANDBY';
-      if (currIndex > nodeWpIndex) {
+      let status = 'UPCOMING';
+      if (currIndex > nodeWpIndex + 3) {
+        status = 'NORMALIZED';
+      } else if (currIndex > nodeWpIndex) {
         status = 'PASSED';
-      } else if (distance <= 350 || currIndex === nodeWpIndex) {
+      } else if (distance <= 400 || currIndex === nodeWpIndex) {
         status = 'ACTIVE';
-      } else if (distance <= 1100 || (nodeWpIndex - currIndex) <= 3) {
+      } else if (distance <= 1200 || (nodeWpIndex - currIndex) <= 4) {
         status = 'PREPARING';
       } else {
-        status = 'STANDBY';
+        status = 'UPCOMING';
       }
 
       return {
@@ -524,7 +607,7 @@ export const EmergencyProvider = ({ children }) => {
       const matching = updatedNodes.find(n => n.id === board.nodeId);
       return {
         ...board,
-        status: matching ? matching.status : 'STANDBY'
+        status: matching ? matching.status : 'UPCOMING'
       };
     }));
   };
@@ -833,25 +916,36 @@ export const EmergencyProvider = ({ children }) => {
     notes: 'Urgent emergency dispatch. Priority corridor will activate after patient boarding.'
   };
 
-  // Consolidated activeTrip object - SINGLE SOURCE OF TRUTH
+  // Consolidated activeTrip object - SINGLE SOURCE OF TRUTH (Priority 1)
   const activeTrip = {
+    tripId: tripId || 'TRIP-CX-8841',
     pickupLocation: {
       lat: pickupLocation.lat,
       lng: pickupLocation.lng,
       address: pickupLocation.address,
       name: pickupLocation.name
     },
-    pickup: pickupLocation,
-    selectedHospital: {
-      id: selectedHospital?.id,
-      name: selectedHospital?.name,
-      address: selectedHospital?.address,
-      lat: selectedHospital?.latitude || selectedHospital?.lat || 18.5020,
-      lng: selectedHospital?.longitude || selectedHospital?.lng || 73.8290,
-      distanceKm: selectedHospital?.distanceKm,
-      etaMinutes: selectedHospital?.etaMinutes
+    hospital: selectedHospital ? {
+      ...selectedHospital,
+      lat: selectedHospital.latitude || selectedHospital.lat,
+      lng: selectedHospital.longitude || selectedHospital.lng
+    } : null,
+    selectedHospital: selectedHospital,
+    selectedAmbulance: selectedAmbulance,
+    ambulanceLocation: {
+      lat: currentCoords.lat,
+      lng: currentCoords.lng,
+      speedKmh: isArrivedAtHospital ? 0 : currentSpeedKmh
     },
-    hospital: selectedHospital,
+    ambulanceStatus: tripStatus,
+    route: activeWaypoints,
+    ETA: isArrivedAtHospital ? 0 : (tripStage === 'PICKUP_STAGE' ? etaToPickup : etaToHospital),
+    distance: isArrivedAtHospital ? 0 : (tripStage === 'PICKUP_STAGE' ? distanceToPickup : distanceToHospital),
+    tripPhase: tripStatus,
+    corridorState: isArrivedAtHospital ? 'RELEASED' : (tripStage === 'HOSPITAL_STAGE' ? corridorStatus : 'STANDBY'),
+    corridorNodes: nodes,
+    // Supporting properties for backward compatibility
+    pickup: pickupLocation,
     ambulance: {
       ...selectedAmbulance,
       currentLocation: currentCoords
@@ -859,20 +953,19 @@ export const EmergencyProvider = ({ children }) => {
     phase: tripStatus,
     tripStage,
     tripStatus,
-    corridorStatus,
+    corridorStatus: isArrivedAtHospital ? 'RELEASED' : corridorStatus,
     availableAmbulances,
     pickupRoute: pickupWaypoints,
     hospitalRoute: hospitalWaypoints,
     activeRoute: activeWaypoints,
-    // Stage-specific Metrics
-    etaToPickup,
-    distanceToPickup,
-    etaToHospital,
-    distanceToHospital,
-    distanceRemainingKm,
-    etaMinutes,
-    etaSeconds,
-    speedKmh: currentSpeedKmh,
+    etaToPickup: isArrivedAtPickup || tripStage === 'HOSPITAL_STAGE' ? 0 : etaToPickup,
+    distanceToPickup: isArrivedAtPickup || tripStage === 'HOSPITAL_STAGE' ? 0 : distanceToPickup,
+    etaToHospital: isArrivedAtHospital ? 0 : etaToHospital,
+    distanceToHospital: isArrivedAtHospital ? 0 : distanceToHospital,
+    distanceRemainingKm: isArrivedAtHospital ? 0 : distanceRemainingKm,
+    etaMinutes: isArrivedAtHospital ? 0 : etaMinutes,
+    etaSeconds: isArrivedAtHospital ? 0 : etaSeconds,
+    speedKmh: isArrivedAtHospital ? 0 : currentSpeedKmh,
     isArrivedAtPickup,
     isPatientOnboard: tripStatus === 'PATIENT_ONBOARD',
     isArrivedAtHospital,

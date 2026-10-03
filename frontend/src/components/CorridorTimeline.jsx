@@ -39,10 +39,11 @@ export const CorridorTimeline = () => {
       {/* Corridor Visual Nodes Sequence */}
       <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
         {nodes.map((node, index) => {
+          const isNormalized = node.status === 'NORMALIZED';
           const isPassed = node.status === 'PASSED';
           const isActive = node.status === 'ACTIVE';
           const isPreparing = node.status === 'PREPARING';
-          const isStandby = node.status === 'STANDBY';
+          const isUpcoming = node.status === 'UPCOMING' || node.status === 'STANDBY';
 
           return (
             <div
@@ -53,7 +54,9 @@ export const CorridorTimeline = () => {
                   : isPreparing
                   ? 'bg-amber-950/30 border-amber-500/80 shadow-md shadow-amber-500/10'
                   : isPassed
-                  ? 'bg-emerald-950/20 border-emerald-600/50 opacity-80'
+                  ? 'bg-emerald-950/30 border-emerald-500/70'
+                  : isNormalized
+                  ? 'bg-emerald-950/20 border-emerald-600/40 opacity-80'
                   : 'bg-slate-950/50 border-slate-800/80 opacity-60'
               }`}
             >
@@ -76,14 +79,20 @@ export const CorridorTimeline = () => {
                   </span>
                 )}
                 {isPassed && (
-                  <span className="flex items-center gap-1 text-[10px] font-bold text-emerald-400 uppercase tracking-wider">
+                  <span className="flex items-center gap-1 text-[10px] font-bold text-emerald-300 uppercase tracking-wider">
                     <CheckCircle2 className="w-3 h-3 text-emerald-400" />
                     PASSED
                   </span>
                 )}
-                {isStandby && (
+                {isNormalized && (
+                  <span className="flex items-center gap-1 text-[10px] font-bold text-emerald-400 uppercase tracking-wider">
+                    <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                    NORMALIZED
+                  </span>
+                )}
+                {isUpcoming && (
                   <span className="text-[10px] font-medium text-slate-500 uppercase tracking-wider">
-                    STANDBY
+                    UPCOMING
                   </span>
                 )}
               </div>
@@ -113,12 +122,18 @@ export const CorridorTimeline = () => {
                   </p>
                 )}
                 {isPassed && (
+                  <p className="text-emerald-300 flex items-center gap-1">
+                    <ShieldCheck className="w-3 h-3" />
+                    Intersection Cleared
+                  </p>
+                )}
+                {isNormalized && (
                   <p className="text-emerald-400 flex items-center gap-1">
                     <ShieldCheck className="w-3 h-3" />
                     Signals Normalized
                   </p>
                 )}
-                {isStandby && (
+                {isUpcoming && (
                   <p className="text-slate-500">
                     Awaiting Pre-trigger
                   </p>

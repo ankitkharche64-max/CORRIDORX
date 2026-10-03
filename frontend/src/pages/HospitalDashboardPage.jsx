@@ -169,6 +169,12 @@ export const HospitalDashboardPage = () => {
         </div>
 
         {/* Operational Status Control Grid */}
+        <div className="flex items-center justify-between pt-1">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">Emergency Department Capacity Controls</h2>
+          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30">
+            DEMO CAPACITY DATA
+          </span>
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           
           {/* Emergency Receiving Status */}

@@ -380,7 +380,9 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
         const el = document.createElement('div');
         const isAct = node.status === 'ACTIVE';
         const isPrep = node.status === 'PREPARING';
-        const bgColor = isAct ? '#ef4444' : (isPrep ? '#f59e0b' : '#334155');
+        const isNorm = node.status === 'NORMALIZED';
+        const isPass = node.status === 'PASSED';
+        const bgColor = isAct ? '#ef4444' : (isPrep ? '#f59e0b' : (isNorm || isPass ? '#10b981' : '#334155'));
         const pulse = isAct ? '<div style="position: absolute; inset: -6px; border-radius: 9999px; background: rgba(239,68,68,0.5); animation: ping 1s infinite;"></div>' : '';
 
         el.className = `cx-node-${node.id}`;
@@ -390,7 +392,7 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
             <div style="position: relative; width: 26px; height: 26px; border-radius: 9999px; background: ${bgColor}; border: 2px solid #ffffff; display: flex; align-items: center; justify-content: center; color: white; font-weight: 900; font-size: 11px; box-shadow: 0 2px 8px rgba(0,0,0,0.6);">
               J${node.sequence}
             </div>
-            <div style="margin-top: 3px; background: #0f172a; color: ${isAct ? '#f87171' : (isPrep ? '#fde047' : '#94a3b8')}; border: 1px solid #334155; padding: 1px 5px; border-radius: 4px; font-size: 8px; font-weight: 800; white-space: nowrap;">
+            <div style="margin-top: 3px; background: #0f172a; color: ${isAct ? '#f87171' : (isPrep ? '#fde047' : (isNorm || isPass ? '#34d399' : '#94a3b8'))}; border: 1px solid #334155; padding: 1px 5px; border-radius: 4px; font-size: 8px; font-weight: 800; white-space: nowrap;">
               J0${node.sequence} • ${node.status}
             </div>
           </div>
@@ -405,29 +407,31 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
     }
   }, [isPickupStage, nodes]);
 
+  const isArrived = tripStatus === 'ARRIVED_AT_HOSPITAL' || tripStatus === 'COMPLETED';
+
   return (
     <div style={{ height }} className="w-full relative overflow-hidden rounded-3xl border border-slate-800 shadow-2xl bg-slate-950 flex flex-col">
       
       {/* Clean Telemetry Header */}
       <div className="bg-slate-900/90 backdrop-blur-md px-4 py-2 border-b border-slate-800 flex items-center justify-between z-10 text-xs">
         <div className="flex items-center gap-2">
-          <span className={`w-2 h-2 rounded-full ${tripStage === 'HOSPITAL_STAGE' && corridorStatus === 'ACTIVE' ? 'bg-red-500 animate-ping' : 'bg-blue-400'}`} />
+          <span className={`w-2 h-2 rounded-full ${!isArrived && tripStage === 'HOSPITAL_STAGE' && corridorStatus === 'ACTIVE' ? 'bg-red-500 animate-ping' : (isArrived ? 'bg-emerald-400' : 'bg-blue-400')}`} />
           <span className="font-mono font-bold text-slate-300">
             {tripStage === 'PICKUP_STAGE'
               ? (tripStatus === 'ARRIVED_AT_PICKUP' ? 'PICKUP REACHED • PATIENT BOARDING' : 'AMBULANCE EN ROUTE TO YOU • CORRIDOR STANDBY')
-              : (tripStatus === 'ARRIVED_AT_HOSPITAL' ? 'DESTINATION REACHED • CORRIDOR RELEASED' : 'EMERGENCY CORRIDOR • GREEN WAVE ACTIVE')}
+              : (isArrived ? 'DESTINATION REACHED • CORRIDOR RELEASED • SIGNALS NORMALIZED' : 'EMERGENCY CORRIDOR • GREEN WAVE ACTIVE')}
           </span>
         </div>
         <div className="text-[11px] font-mono text-slate-400">
-          Speed: <strong className="text-white">{currentSpeedKmh} km/h</strong>
+          Speed: <strong className="text-white">{isArrived ? 0 : currentSpeedKmh} km/h</strong>
         </div>
       </div>
 
       {/* Main MapLibre GL Canvas */}
       <div ref={mapContainerRef} className="flex-1 w-full h-full relative" />
 
-      {/* Floating Corridor Status Key: Only displayed during Stage 2 corridor activation */}
-      {tripStage === 'HOSPITAL_STAGE' && (
+      {/* Floating Corridor Status Key: Only displayed during Stage 2 corridor active transit */}
+      {tripStage === 'HOSPITAL_STAGE' && !isArrived && (
         <div className="absolute top-12 right-4 z-[400] bg-slate-900/90 backdrop-blur-md border border-slate-700/80 p-2.5 rounded-2xl shadow-xl text-xs space-y-1.5 pointer-events-auto hidden sm:block">
           <div className="font-bold text-[10px] text-slate-400 tracking-wider uppercase mb-1 flex items-center justify-between gap-2">
             <span>Corridor Signals</span>
