@@ -65,7 +65,7 @@ export const ActiveEmergencyPage = () => {
                     : (isPickupPhase ? 'bg-blue-500/20 text-blue-400 border-blue-500/30' : 'bg-red-500/20 text-red-400 border-red-500/30')
                 }`}>
                   {isArrived && 'ARRIVED AT DESTINATION • CORRIDOR RELEASED'}
-                  {!isArrived && isPickupPhase && 'STAGE 1: AMBULANCE TO PICKUP • CORRIDOR STANDBY'}
+                  {!isArrived && isPickupPhase && 'STAGE 1: AMBULANCE TO PICKUP • GREEN WAVE CLEARING AHEAD'}
                   {!isArrived && !isPickupPhase && 'STAGE 2: ACTIVE EMERGENCY CORRIDOR • GREEN WAVE ON'}
                 </span>
                 <span className="text-xs text-slate-400 font-mono">

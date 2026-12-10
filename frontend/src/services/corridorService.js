@@ -10,11 +10,12 @@
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
 
 export const CORRIDOR_CONFIG = {
-  preparingDistance: 500, // meters
-  activeDistance: 200,    // meters
-  passedDistance: 50,     // meters
-  preparingETA: 30,       // seconds
-  routeDeviationThreshold: 120 // meters from polyline
+  preparingDistance: 500,     // meters (Smart-EVP proximity threshold)
+  activeDistance: 200,        // meters
+  passedDistance: 50,         // meters
+  preparingETA: 30,           // seconds (Smart-EVP ETA threshold)
+  headingTolerance: 45,       // degrees tolerance for approach vector match
+  routeDeviationThreshold: 150 // meters from polyline
 };
 
 /**
@@ -42,6 +43,14 @@ export function calculateBearing(lat1, lon1, lat2, lon2) {
     Math.sin(lat1 * (Math.PI / 180)) * Math.cos(lat2 * (Math.PI / 180)) * Math.cos((lon2 - lon1) * (Math.PI / 180));
   const θ = Math.atan2(y, x);
   return (θ * 180 / Math.PI + 360) % 360;
+}
+
+/**
+ * Calculate minimal angular difference between two compass bearings (0..180 deg)
+ */
+export function angularDifference(bearing1, bearing2) {
+  const diff = Math.abs(bearing1 - bearing2) % 360;
+  return diff > 180 ? 360 - diff : diff;
 }
 
 /**
@@ -155,10 +164,14 @@ export function evaluateJunctionStates(junctions, ambulanceTelemetry, routeWaypo
 
   const speedMs = Math.max(5, (speedKmh * 1000) / 3600); // meters per second
 
-  // Evaluate each junction
+  // Evaluate each junction against vehicle position, approach angle, distance & ETA
   return junctions.map((j) => {
     const distanceMeters = Math.round(calculateHaversineDistance(lat, lng, j.lat, j.lng));
-    const etaSec = Math.round(distanceMeters / speedMs);
+    const etaSec = Number.isFinite(speedMs) && speedMs > 0 ? Math.round(distanceMeters / speedMs) : 60;
+
+    // Approach vector matching: is ambulance heading generally oriented toward junction approach?
+    const headingDiff = angularDifference(heading, j.approachBearing || 0);
+    const isHeadingAligned = heading === 0 || headingDiff <= CORRIDOR_CONFIG.headingTolerance;
 
     let status = 'UPCOMING';
 
@@ -170,13 +183,13 @@ export function evaluateJunctionStates(junctions, ambulanceTelemetry, routeWaypo
     } else if (
       distanceMeters <= CORRIDOR_CONFIG.activeDistance ||
       currentIndex === j.routeIndex ||
-      (etaSec <= 15 && distanceMeters <= 350)
+      (isHeadingAligned && etaSec <= 15 && distanceMeters <= 350)
     ) {
       // Emergency green wave active right at the intersection
       status = 'ACTIVE';
     } else if (
       distanceMeters <= CORRIDOR_CONFIG.preparingDistance ||
-      etaSec <= CORRIDOR_CONFIG.preparingETA ||
+      (isHeadingAligned && etaSec <= CORRIDOR_CONFIG.preparingETA) ||
       (j.routeIndex - currentIndex) <= 4
     ) {
       // Early warning lights and lane clearing
@@ -189,7 +202,9 @@ export function evaluateJunctionStates(junctions, ambulanceTelemetry, routeWaypo
       ...j,
       status,
       distanceFromAmbulance: distanceMeters,
-      etaSeconds: etaSec
+      etaSeconds: etaSec,
+      headingDifferenceDeg: Math.round(headingDiff),
+      isHeadingAligned
     };
   });
 }

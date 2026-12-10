@@ -82,16 +82,19 @@ export const OlaRideDrawer = () => {
           </div>
 
           <div className={`flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold font-mono border ${
-            isHospitalPhase && !isArrivedHospital
-              ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-              : 'bg-slate-800 text-slate-400 border border-slate-700'
+            corridorStatus === 'ACTIVE' && !isArrivedHospital
+              ? 'bg-red-500/15 text-red-400 border border-red-500/30'
+              : (isArrivedHospital ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : 'bg-slate-800 text-slate-400 border border-slate-700')
           }`}>
             <ShieldCheck className="w-3.5 h-3.5" />
             <span>
               {isArrivedHospital && 'CORRIDOR RELEASED'}
-              {isHospitalPhase && !isArrivedHospital && 'GREEN WAVE ACTIVE'}
+              {!isArrivedHospital && isHospitalPhase && 'GREEN WAVE TO HOSPITAL'}
+              {!isArrivedHospital && isPickupPhase && tripStatus === 'EN_ROUTE_TO_PICKUP' && 'GREEN WAVE TO PICKUP'}
+              {!isArrivedHospital && isArrivedPickup && 'CORRIDOR ACTIVE'}
               {isPatientOnboard && 'CORRIDOR PREPARING'}
-              {isPickupPhase && 'CORRIDOR STANDBY'}
+              {tripStatus === 'AVAILABLE' && 'CORRIDOR STANDBY'}
+              {tripStatus === 'ASSIGNED' && 'CORRIDOR PREPARING'}
             </span>
           </div>
         </div>
@@ -202,15 +205,15 @@ export const OlaRideDrawer = () => {
             <div className="h-8 w-px bg-slate-800" />
             <div>
               <p className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">CORRIDOR</p>
-              <p className={`text-xs font-bold mt-1.5 ${isHospitalPhase ? 'text-red-400 animate-pulse' : 'text-slate-400'}`}>
-                {isHospitalPhase ? 'ACTIVE' : 'STANDBY'}
+              <p className={`text-xs font-bold mt-1.5 ${corridorStatus === 'ACTIVE' && !isArrivedHospital ? 'text-red-400 animate-pulse' : 'text-slate-400'}`}>
+                {corridorStatus === 'ACTIVE' && !isArrivedHospital ? 'ACTIVE' : (isArrivedHospital ? 'RELEASED' : 'STANDBY')}
               </p>
             </div>
           </div>
         )}
 
-        {/* Roadside Sign Pre-emption Alert: Only active during Stage 2 */}
-        {isHospitalPhase && !isArrivedHospital && activeNode && (
+        {/* Roadside Sign Pre-emption Alert: Active during BOTH Phase 1 & Phase 2 */}
+        {!isArrivedHospital && corridorStatus === 'ACTIVE' && activeNode && (
           <div className="mt-3.5 bg-slate-950/80 border border-red-500/40 rounded-xl p-3">
             <div className="flex items-center gap-2 text-red-400 text-[10px] font-mono font-bold uppercase">
               <Radio className="w-3.5 h-3.5 animate-spin text-red-500" />

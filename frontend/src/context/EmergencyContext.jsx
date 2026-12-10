@@ -281,7 +281,13 @@ export const EmergencyProvider = ({ children }) => {
 
   // Active Waypoints currently driving (switches between pickupWaypoints and hospitalWaypoints)
   const [activeWaypoints, setActiveWaypoints] = useState(pickupWaypoints);
-  const [nodes, setNodes] = useState(mockRouteNodes);
+  const [nodes, setNodes] = useState(() => 
+    corridorService.generateCorridorNodesFromRoute(
+      pickupWaypoints,
+      DEMO_CONFIG.pickup.shortTitle,
+      1
+    )
+  );
   const [boards, setBoards] = useState(mockDigitalBoards);
 
   // 5. Simulation & Telemetry State
@@ -575,14 +581,16 @@ export const EmergencyProvider = ({ children }) => {
   // CORRIDOR STATE MACHINE (SMART-EVP ADAPTIVE JUNCTION ALGORITHM)
   // Operates during BOTH Phase 1 (Ambulance -> Pickup) & Phase 2 (Pickup -> Hospital)
   // -------------------------------------------------------------
-  const updateCorridorStateForPosition = (currIndex, arrivedFlag = false) => {
-    if (!activeWaypoints || activeWaypoints.length === 0 || !nodes || nodes.length === 0) return;
+  const updateCorridorStateForPosition = (currIndex, arrivedFlag = false, targetNodes = null, targetWaypoints = null) => {
+    const effectiveWaypoints = targetWaypoints || activeWaypoints;
+    const currentNodes = targetNodes || nodes;
+    if (!effectiveWaypoints || effectiveWaypoints.length === 0 || !currentNodes || currentNodes.length === 0) return;
 
     if (arrivedFlag && tripStage === 'HOSPITAL_STAGE') {
       // Reached final hospital trauma bay!
       setCorridorStatus('RELEASED');
       setCurrentSpeedKmh(0);
-      const allNormalized = nodes.map(node => ({
+      const allNormalized = currentNodes.map(node => ({
         ...node,
         status: 'NORMALIZED',
         distanceFromAmbulance: 0,
@@ -597,7 +605,7 @@ export const EmergencyProvider = ({ children }) => {
       // Reached pickup location: do NOT release corridor, junctions normalize as passed
       setCorridorStatus('ACTIVE');
       setCurrentSpeedKmh(0);
-      const ambPos = activeWaypoints[currIndex] || pickupLocation;
+      const ambPos = effectiveWaypoints[currIndex] || pickupLocation;
       const ambulanceTelemetry = {
         lat: ambPos.lat,
         lng: ambPos.lng,
@@ -606,18 +614,18 @@ export const EmergencyProvider = ({ children }) => {
         currentIndex: currIndex,
         isArrivedAtHospital: false
       };
-      const updatedNodes = corridorService.evaluateJunctionStates(nodes, ambulanceTelemetry, activeWaypoints);
+      const updatedNodes = corridorService.evaluateJunctionStates(currentNodes, ambulanceTelemetry, effectiveWaypoints);
       setNodes(updatedNodes);
       return;
     }
 
     // Active moving emergency corridor
     setCorridorStatus('ACTIVE');
-    const ambPos = activeWaypoints[currIndex];
+    const ambPos = effectiveWaypoints[currIndex];
     if (!ambPos) return;
 
     // Calculate heading from current to next waypoint
-    const nextWp = activeWaypoints[Math.min(currIndex + 1, activeWaypoints.length - 1)];
+    const nextWp = effectiveWaypoints[Math.min(currIndex + 1, effectiveWaypoints.length - 1)];
     const currentHeading = corridorService.calculateBearing(ambPos.lat, ambPos.lng, nextWp.lat, nextWp.lng);
 
     const ambulanceTelemetry = {
@@ -630,7 +638,7 @@ export const EmergencyProvider = ({ children }) => {
     };
 
     // Use Smart-EVP Adaptive Junction Algorithm against current active route
-    const updatedNodes = corridorService.evaluateJunctionStates(nodes, ambulanceTelemetry, activeWaypoints);
+    const updatedNodes = corridorService.evaluateJunctionStates(currentNodes, ambulanceTelemetry, effectiveWaypoints);
     setNodes(updatedNodes);
 
     setBoards(prev => prev.map(board => {
@@ -754,7 +762,7 @@ export const EmergencyProvider = ({ children }) => {
       1
     );
     setNodes(dynPickupNodes);
-    updateCorridorStateForPosition(0, false);
+    updateCorridorStateForPosition(0, false, dynPickupNodes, pickupWaypoints);
   };
 
   const startEmergencyJourney = startPickupJourney;
@@ -782,7 +790,7 @@ export const EmergencyProvider = ({ children }) => {
       2
     );
     setNodes(dynHospitalNodes);
-    updateCorridorStateForPosition(0, false);
+    updateCorridorStateForPosition(0, false, dynHospitalNodes, hospitalWaypoints);
   };
 
   // Simulation Controls
@@ -817,6 +825,7 @@ export const EmergencyProvider = ({ children }) => {
     if (tripStage === 'PICKUP_STAGE') {
       setTripStatus('EN_ROUTE_TO_PICKUP');
       setCurrentSpeedKmh(45);
+      updateCorridorStateForPosition(0, false);
     } else {
       setTripStatus('EN_ROUTE_TO_HOSPITAL');
       setCurrentSpeedKmh(50);
@@ -830,10 +839,12 @@ export const EmergencyProvider = ({ children }) => {
         const nextIdx = simulationIndex + 1;
         setSimulationIndex(nextIdx);
         setCurrentSpeedKmh(45);
+        updateCorridorStateForPosition(nextIdx, false);
         if (nextIdx === pickupWaypoints.length - 1) {
           setTripStatus('ARRIVED_AT_PICKUP');
           setCurrentSpeedKmh(0);
           setIsSimulating(false);
+          updateCorridorStateForPosition(nextIdx, true);
         }
       }
     } else {
@@ -909,7 +920,12 @@ export const EmergencyProvider = ({ children }) => {
     setDistanceToHospitalTotal(2.8);
     setEtaToHospitalTotal(6);
 
-    setNodes(mockRouteNodes);
+    const defaultPickupNodes = corridorService.generateCorridorNodesFromRoute(
+      defaultPickupWps,
+      defaultPickup.shortTitle,
+      1
+    );
+    setNodes(defaultPickupNodes);
     setBoards(mockDigitalBoards);
   };
 
@@ -960,7 +976,7 @@ export const EmergencyProvider = ({ children }) => {
     pickupLocation: pickupLocation.address,
     pickupCoords: { lat: pickupLocation.lat, lng: pickupLocation.lng },
     shortTitle: pickupLocation.shortTitle,
-    notes: 'Urgent emergency dispatch. Priority corridor will activate after patient boarding.'
+    notes: 'Urgent emergency dispatch. Priority corridor active for emergency vehicle transit.'
   };
 
   // Route deviation detection (Smart-EVP Geofence concept)
@@ -1000,13 +1016,13 @@ export const EmergencyProvider = ({ children }) => {
     ETA: isArrivedAtHospital ? 0 : (tripStage === 'PICKUP_STAGE' ? etaToPickup : etaToHospital),
     distance: isArrivedAtHospital ? 0 : (tripStage === 'PICKUP_STAGE' ? distanceToPickup : distanceToHospital),
     tripPhase: tripStatus,
-    corridorState: isArrivedAtHospital ? 'RELEASED' : (tripStage === 'HOSPITAL_STAGE' ? corridorStatus : 'STANDBY'),
+    corridorState: isArrivedAtHospital ? 'RELEASED' : corridorStatus,
     corridorNodes: nodes,
     routeDeviation: deviationCheck.status,
     isRouteDeviated: deviationCheck.isDeviated,
     deviationDistanceMeters: deviationCheck.minDistanceMeters,
     heading: currentHeading,
-    corridor: isArrivedAtHospital ? 'RELEASED' : (tripStage === 'HOSPITAL_STAGE' ? corridorStatus : 'STANDBY'),
+    corridor: isArrivedAtHospital ? 'RELEASED' : corridorStatus,
     junctions: nodes,
     // Supporting properties for backward compatibility
     pickup: pickupLocation,

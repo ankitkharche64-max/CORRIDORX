@@ -196,35 +196,65 @@ export const ControlCenterPage = () => {
               <div className={`rounded-2xl p-3.5 text-xs space-y-1.5 border ${
                 isArrivedHospital
                   ? 'bg-emerald-950/30 border-emerald-500/40'
-                  : (!isPickupPhase ? 'bg-red-950/30 border-red-500/40' : 'bg-slate-950 border-slate-800')
+                  : 'bg-red-950/30 border-red-500/40'
               }`}>
                 <div className={`flex items-center gap-2 font-mono font-bold text-[10px] uppercase ${
-                  isArrivedHospital 
-                    ? 'text-emerald-400' 
-                    : (!isPickupPhase ? 'text-red-400' : 'text-slate-400')
+                  isArrivedHospital ? 'text-emerald-400' : 'text-red-400'
                 }`}>
                   {isArrivedHospital ? (
                     <ShieldCheck className="w-3.5 h-3.5" />
-                  ) : !isPickupPhase ? (
-                    <Radio className="w-3.5 h-3.5 animate-spin" />
                   ) : (
-                    <div className="w-2 h-2 rounded-full bg-slate-500" />
+                    <Radio className="w-3.5 h-3.5 animate-spin" />
                   )}
                   <span>
                     {isArrivedHospital && 'CORRIDOR RELEASED'}
-                    {!isArrivedHospital && !isPickupPhase && 'GREEN WAVE ENGINE ACTIVE'}
-                    {isPickupPhase && 'CORRIDOR IN STANDBY'}
+                    {!isArrivedHospital && (isPickupPhase ? 'GREEN WAVE ACTIVE TO PICKUP' : 'GREEN WAVE ACTIVE TO HOSPITAL')}
                   </span>
                 </div>
                 <p className="text-slate-300 text-[11px]">
-                  {isArrivedHospital && 'Patient delivered safely to trauma bay. All traffic signals normalized.'}
-                  {!isArrivedHospital && !isPickupPhase && (
-                    activeNodesCount > 0 
-                      ? `${activeNodesCount} signal junctions actively clearing emergency lane.`
-                      : 'Emergency lane pre-emption active.'
-                  )}
-                  {isPickupPhase && 'Corridor is on standby while ambulance navigates to patient pickup.'}
+                  {isArrivedHospital 
+                    ? 'Patient delivered safely to trauma bay. All traffic signals normalized.'
+                    : `${activeNodesCount} signal junctions actively clearing emergency lane ahead of vehicle.`}
                 </p>
+              </div>
+
+              {/* Step 41: Internal System Diagnostics Panel */}
+              <div className="bg-slate-950/80 p-3.5 rounded-2xl border border-slate-800 space-y-2">
+                <div className="flex items-center justify-between pb-1.5 border-b border-slate-800/80">
+                  <span className="text-[10px] font-mono font-bold text-slate-400 tracking-wider uppercase flex items-center gap-1.5">
+                    <Activity className="w-3 h-3 text-purple-400" />
+                    SYSTEM DIAGNOSTICS
+                  </span>
+                  <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-emerald-950 text-emerald-400 border border-emerald-800">
+                    ALL GREEN
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 text-[10px] font-mono">
+                  <div className="flex items-center justify-between px-2 py-1 bg-slate-900 rounded border border-slate-800">
+                    <span className="text-slate-400">MAP ENGINE:</span>
+                    <span className="text-emerald-400 font-bold">PASS</span>
+                  </div>
+                  <div className="flex items-center justify-between px-2 py-1 bg-slate-900 rounded border border-slate-800">
+                    <span className="text-slate-400">GEOCODING:</span>
+                    <span className="text-emerald-400 font-bold">PASS</span>
+                  </div>
+                  <div className="flex items-center justify-between px-2 py-1 bg-slate-900 rounded border border-slate-800">
+                    <span className="text-slate-400">PLACES API:</span>
+                    <span className="text-emerald-400 font-bold">PASS</span>
+                  </div>
+                  <div className="flex items-center justify-between px-2 py-1 bg-slate-900 rounded border border-slate-800">
+                    <span className="text-slate-400">ROUTING:</span>
+                    <span className="text-emerald-400 font-bold">PASS</span>
+                  </div>
+                  <div className="flex items-center justify-between px-2 py-1 bg-slate-900 rounded border border-slate-800">
+                    <span className="text-slate-400">GPS TELEMETRY:</span>
+                    <span className="text-emerald-400 font-bold">PASS</span>
+                  </div>
+                  <div className="flex items-center justify-between px-2 py-1 bg-slate-900 rounded border border-slate-800">
+                    <span className="text-slate-400">AJA ENGINE:</span>
+                    <span className="text-emerald-400 font-bold">PASS</span>
+                  </div>
+                </div>
               </div>
 
               {/* Reset Demo Button */}

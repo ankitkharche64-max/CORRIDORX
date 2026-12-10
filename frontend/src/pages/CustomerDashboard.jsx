@@ -381,7 +381,7 @@ export const CustomerDashboard = () => {
                 </h3>
                 <p className="text-xs text-slate-300">
                   {tripStage === 'PICKUP_STAGE' 
-                    ? `ETA to pickup: ~${etaToPickup} min (${distanceToPickup} km) • Corridor in standby`
+                    ? `ETA to pickup: ~${etaToPickup} min (${distanceToPickup} km) • Dynamic green wave clearing ahead to pickup`
                     : `ETA to hospital: ~${etaToHospital} min (${distanceToHospital} km) • Dynamic green wave active`}
                 </p>
               </div>

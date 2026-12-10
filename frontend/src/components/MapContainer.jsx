@@ -156,28 +156,84 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
           'line-opacity': 0.95
         }
       });
+
+      // Populate route immediately if available on initial load
+      const initWps = activeWaypoints || [];
+      if (initWps.length >= 2) {
+        const full = initWps.map(p => [p.lng, p.lat]);
+        map.getSource('route-full')?.setData({
+          type: 'Feature',
+          geometry: { type: 'LineString', coordinates: full }
+        });
+        map.getSource('route-completed')?.setData({
+          type: 'Feature',
+          geometry: { type: 'LineString', coordinates: full.slice(0, Math.min(simulationIndex + 1, full.length)) }
+        });
+        map.getSource('route-remaining')?.setData({
+          type: 'Feature',
+          geometry: { type: 'LineString', coordinates: full.slice(simulationIndex) }
+        });
+      }
     });
 
     mapRef.current = map;
 
     return () => {
+      if (pickupMarkerRef.current) {
+        pickupMarkerRef.current.remove();
+        pickupMarkerRef.current = null;
+      }
+      if (ambulanceMarkerRef.current) {
+        ambulanceMarkerRef.current.remove();
+        ambulanceMarkerRef.current = null;
+      }
+      if (hospitalMarkerRef.current) {
+        hospitalMarkerRef.current.remove();
+        hospitalMarkerRef.current = null;
+      }
+      availableMarkersRef.current.forEach(m => m.remove());
+      availableMarkersRef.current = [];
+      nodeMarkersRef.current.forEach(m => m.remove());
+      nodeMarkersRef.current = [];
       map.remove();
       mapRef.current = null;
     };
   }, []);
 
   // -------------------------------------------------------------
-  // 2. CAMERA CENTERING ON PICKUP CHANGE
+  // 2. CAMERA CENTERING & BOUNDS FITTING
   // -------------------------------------------------------------
   useEffect(() => {
-    if (!mapRef.current) return;
-    mapRef.current.flyTo({
+    const map = mapRef.current;
+    if (!map) return;
+    map.flyTo({
       center: [pickupLocation.lng, pickupLocation.lat],
       zoom: 14,
       essential: true,
       speed: 1.2
     });
   }, [pickupLocation.lat, pickupLocation.lng]);
+
+  // Dynamic camera framing: fit bounds to encompass entire route, ambulance, and destination
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !activeWaypoints || activeWaypoints.length < 2) return;
+
+    try {
+      const bounds = new maplibregl.LngLatBounds();
+      activeWaypoints.forEach(wp => bounds.extend([wp.lng, wp.lat]));
+      if (pickupLocation?.lng && pickupLocation?.lat) bounds.extend([pickupLocation.lng, pickupLocation.lat]);
+      if (currentCoords?.lng && currentCoords?.lat) bounds.extend([currentCoords.lng, currentCoords.lat]);
+
+      map.fitBounds(bounds, {
+        padding: { top: 60, bottom: 60, left: 60, right: 60 },
+        maxZoom: 15.2,
+        duration: 900
+      });
+    } catch (e) {
+      console.warn('[MapContainer] fitBounds error:', e);
+    }
+  }, [tripStage, tripStatus === 'EN_ROUTE_TO_PICKUP', tripStatus === 'EN_ROUTE_TO_HOSPITAL', activeWaypoints?.length]);
 
   // -------------------------------------------------------------
   // 3. UPDATE ROUTE LINES IN MAPLIBRE
@@ -218,37 +274,47 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
   // -------------------------------------------------------------
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || !pickupLocation?.lat || !pickupLocation?.lng) return;
 
-    if (!pickupMarkerRef.current) {
-      const el = document.createElement('div');
-      el.className = 'cx-pickup-marker';
-      el.innerHTML = `
-        <div style="display: flex; flex-direction: column; align-items: center; transform: translate(-50%, -100%); cursor: pointer;">
-          <div style="width: 36px; height: 36px; border-radius: 9999px; background: #2563eb; border: 2.5px solid #ffffff; display: flex; align-items: center; justify-content: center; color: white; box-shadow: 0 4px 14px rgba(37, 99, 235, 0.65);">
-            <span style="font-size: 20px; line-height: 1;">📍</span>
-          </div>
-          <div style="margin-top: 3px; background: #1e3a8a; color: #ffffff; border: 1.5px solid #60a5fa; padding: 2px 7px; border-radius: 6px; font-size: 9.5px; font-weight: 800; white-space: nowrap; box-shadow: 0 2px 8px rgba(0,0,0,0.3);">
-            PATIENT PICKUP
-          </div>
-        </div>
-      `;
-
-      const popup = new maplibregl.Popup({ offset: [0, -36], closeButton: false }).setHTML(`
-        <div style="padding: 4px; font-family: sans-serif;">
-          <strong style="color: #2563eb; font-size: 11.5px;">📍 PATIENT PICKUP LOCATION</strong>
-          <p style="margin: 2px 0 0 0; color: #1e293b; font-size: 11px;">${pickupLocation.address || pickupLocation.name}</p>
-          <small style="color: #64748b; font-family: monospace;">${pickupLocation.lat.toFixed(5)}, ${pickupLocation.lng.toFixed(5)}</small>
-        </div>
-      `);
-
-      pickupMarkerRef.current = new maplibregl.Marker({ element: el })
-        .setLngLat([pickupLocation.lng, pickupLocation.lat])
-        .setPopup(popup)
-        .addTo(map);
-    } else {
-      pickupMarkerRef.current.setLngLat([pickupLocation.lng, pickupLocation.lat]);
+    if (pickupMarkerRef.current) {
+      pickupMarkerRef.current.remove();
+      pickupMarkerRef.current = null;
     }
+
+    const el = document.createElement('div');
+    el.className = 'cx-pickup-marker';
+    el.style.zIndex = '50';
+    el.style.cursor = 'pointer';
+    el.innerHTML = `
+      <div style="display: flex; flex-direction: column; align-items: center; transform: translate(-50%, -100%); cursor: pointer; pointer-events: auto;">
+        <div style="width: 38px; height: 38px; border-radius: 9999px; background: #2563eb; border: 2.5px solid #ffffff; display: flex; align-items: center; justify-content: center; color: white; box-shadow: 0 4px 14px rgba(37, 99, 235, 0.75);">
+          <span style="font-size: 20px; line-height: 1;">📍</span>
+        </div>
+        <div style="margin-top: 3px; background: #1e3a8a; color: #ffffff; border: 1.5px solid #60a5fa; padding: 2px 7px; border-radius: 6px; font-size: 9.5px; font-weight: 800; white-space: nowrap; box-shadow: 0 2px 8px rgba(0,0,0,0.35);">
+          PATIENT PICKUP
+        </div>
+      </div>
+    `;
+
+    const popup = new maplibregl.Popup({ offset: [0, -38], closeButton: false }).setHTML(`
+      <div style="padding: 4px; font-family: sans-serif;">
+        <strong style="color: #2563eb; font-size: 11.5px;">📍 PATIENT PICKUP LOCATION</strong>
+        <p style="margin: 2px 0 0 0; color: #1e293b; font-size: 11px;">${pickupLocation.address || pickupLocation.name}</p>
+        <small style="color: #64748b; font-family: monospace;">${pickupLocation.lat.toFixed(5)}, ${pickupLocation.lng.toFixed(5)}</small>
+      </div>
+    `);
+
+    pickupMarkerRef.current = new maplibregl.Marker({ element: el })
+      .setLngLat([pickupLocation.lng, pickupLocation.lat])
+      .setPopup(popup)
+      .addTo(map);
+
+    return () => {
+      if (pickupMarkerRef.current) {
+        pickupMarkerRef.current.remove();
+        pickupMarkerRef.current = null;
+      }
+    };
   }, [pickupLocation.lat, pickupLocation.lng, pickupLocation.address]);
 
   // -------------------------------------------------------------
@@ -256,18 +322,20 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
   // -------------------------------------------------------------
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || !currentCoords?.lat || !currentCoords?.lng) return;
 
     if (!ambulanceMarkerRef.current) {
       const el = document.createElement('div');
       el.className = 'cx-ambulance-marker';
+      el.style.zIndex = '60';
+      el.style.cursor = 'pointer';
       el.innerHTML = `
-        <div style="position: relative; display: flex; flex-direction: column; align-items: center; transform: translate(-50%, -50%); cursor: pointer;">
-          <div style="position: absolute; width: 48px; height: 48px; border-radius: 9999px; background: rgba(220, 38, 38, 0.35); animation: ping 1.2s cubic-bezier(0, 0, 0.2, 1) infinite;"></div>
-          <div style="position: relative; width: 40px; height: 40px; border-radius: 9999px; background: #dc2626; border: 2.5px solid #ffffff; box-shadow: 0 4px 16px rgba(220, 38, 38, 0.85); display: flex; align-items: center; justify-content: center; color: white;">
+        <div style="position: relative; display: flex; flex-direction: column; align-items: center; transform: translate(-50%, -50%); cursor: pointer; pointer-events: auto;">
+          <div style="position: absolute; width: 48px; height: 48px; border-radius: 9999px; background: rgba(220, 38, 38, 0.4); animation: ping 1.2s cubic-bezier(0, 0, 0.2, 1) infinite;"></div>
+          <div id="amb-icon-wrapper" style="position: relative; width: 42px; height: 42px; border-radius: 9999px; background: #dc2626; border: 2.5px solid #ffffff; box-shadow: 0 4px 16px rgba(220, 38, 38, 0.9); display: flex; align-items: center; justify-content: center; color: white; transition: transform 0.3s ease;">
             <span style="font-size: 22px; line-height: 1;">🚑</span>
           </div>
-          <div id="amb-speed-badge" style="margin-top: 3px; background: #111827; color: #fca5a5; border: 1.5px solid #ef4444; padding: 2px 7px; border-radius: 6px; font-size: 10px; font-weight: 800; white-space: nowrap; font-family: monospace; box-shadow: 0 2px 8px rgba(0,0,0,0.4);">
+          <div id="amb-speed-badge" style="margin-top: 3px; background: #111827; color: #fca5a5; border: 1.5px solid #ef4444; padding: 2px 7px; border-radius: 6px; font-size: 10px; font-weight: 800; white-space: nowrap; font-family: monospace; box-shadow: 0 2px 8px rgba(0,0,0,0.45);">
             ${selectedAmbulance?.id || 'AMB-101'} • ${currentSpeedKmh} KM/H
           </div>
         </div>
@@ -282,36 +350,50 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
       if (badge) {
         badge.innerText = `${selectedAmbulance?.id || 'AMB-101'} • ${currentSpeedKmh} KM/H`;
       }
+      const iconWrap = document.getElementById('amb-icon-wrapper');
+      if (iconWrap && currentHeading > 0) {
+        iconWrap.style.transform = `rotate(${currentHeading}deg)`;
+      }
     }
-  }, [currentCoords.lat, currentCoords.lng, currentSpeedKmh, selectedAmbulance?.id]);
+  }, [currentCoords.lat, currentCoords.lng, currentSpeedKmh, currentHeading, selectedAmbulance?.id]);
 
   // -------------------------------------------------------------
   // 6. HOSPITAL DESTINATION MARKER (🏥)
   // -------------------------------------------------------------
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || !hospitalPoint?.lat || !hospitalPoint?.lng) return;
 
-    if (!hospitalMarkerRef.current) {
-      const el = document.createElement('div');
-      el.className = 'cx-hospital-marker';
-      el.innerHTML = `
-        <div style="display: flex; flex-direction: column; align-items: center; transform: translate(-50%, -100%); cursor: pointer;">
-          <div style="width: 38px; height: 38px; border-radius: 12px; background: #059669; border: 2.5px solid #ffffff; display: flex; align-items: center; justify-content: center; color: white; box-shadow: 0 4px 14px rgba(5, 150, 105, 0.75);">
-            <span style="font-size: 22px; line-height: 1;">🏥</span>
-          </div>
-          <div style="margin-top: 3px; background: #064e3b; color: #ffffff; border: 1.5px solid #34d399; padding: 2px 7px; border-radius: 6px; font-size: 9.5px; font-weight: 800; white-space: nowrap; box-shadow: 0 2px 8px rgba(0,0,0,0.3);">
-            TRAUMA BAY
-          </div>
-        </div>
-      `;
-
-      hospitalMarkerRef.current = new maplibregl.Marker({ element: el })
-        .setLngLat([hospitalPoint.lng, hospitalPoint.lat])
-        .addTo(map);
-    } else {
-      hospitalMarkerRef.current.setLngLat([hospitalPoint.lng, hospitalPoint.lat]);
+    if (hospitalMarkerRef.current) {
+      hospitalMarkerRef.current.remove();
+      hospitalMarkerRef.current = null;
     }
+
+    const el = document.createElement('div');
+    el.className = 'cx-hospital-marker';
+    el.style.zIndex = '45';
+    el.style.cursor = 'pointer';
+    el.innerHTML = `
+      <div style="display: flex; flex-direction: column; align-items: center; transform: translate(-50%, -100%); cursor: pointer; pointer-events: auto;">
+        <div style="width: 38px; height: 38px; border-radius: 12px; background: #059669; border: 2.5px solid #ffffff; display: flex; align-items: center; justify-content: center; color: white; box-shadow: 0 4px 14px rgba(5, 150, 105, 0.75);">
+          <span style="font-size: 22px; line-height: 1;">🏥</span>
+        </div>
+        <div style="margin-top: 3px; background: #064e3b; color: #ffffff; border: 1.5px solid #34d399; padding: 2px 7px; border-radius: 6px; font-size: 9.5px; font-weight: 800; white-space: nowrap; box-shadow: 0 2px 8px rgba(0,0,0,0.35);">
+          TRAUMA BAY
+        </div>
+      </div>
+    `;
+
+    hospitalMarkerRef.current = new maplibregl.Marker({ element: el })
+      .setLngLat([hospitalPoint.lng, hospitalPoint.lat])
+      .addTo(map);
+
+    return () => {
+      if (hospitalMarkerRef.current) {
+        hospitalMarkerRef.current.remove();
+        hospitalMarkerRef.current = null;
+      }
+    };
   }, [hospitalPoint.lat, hospitalPoint.lng]);
 
   // -------------------------------------------------------------
@@ -331,6 +413,7 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
         .forEach(amb => {
           const el = document.createElement('div');
           el.className = `cx-avail-amb-${amb.id}`;
+          el.style.zIndex = '30';
           el.innerHTML = `
             <div style="display: flex; flex-direction: column; align-items: center; transform: translate(-50%, -50%); cursor: pointer;">
               <div style="width: 28px; height: 28px; border-radius: 9999px; background: #0284c7; border: 2px solid #ffffff; box-shadow: 0 2px 8px rgba(2, 132, 199, 0.6); display: flex; align-items: center; justify-content: center; color: white;">
@@ -357,7 +440,6 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
   }, [isPickupStage, availableAmbulances, selectedAmbulance?.id]);
 
   // -------------------------------------------------------------
-  // -------------------------------------------------------------
   // 8. CORRIDOR JUNCTION NODES (ACTIVE DURING BOTH PHASES 1 & 2)
   // -------------------------------------------------------------
   useEffect(() => {
@@ -382,8 +464,10 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
 
         const el = document.createElement('div');
         el.className = `cx-node-${node.id}`;
+        el.style.zIndex = '40';
+        el.style.cursor = 'pointer';
         el.innerHTML = `
-          <div style="position: relative; display: flex; flex-direction: column; align-items: center; transform: translate(-50%, -50%); cursor: pointer;">
+          <div style="position: relative; display: flex; flex-direction: column; align-items: center; transform: translate(-50%, -50%); cursor: pointer; pointer-events: auto;">
             ${pulse}
             <div style="position: relative; width: 30px; height: 30px; border-radius: 9999px; background: #ffffff; border: 2.5px solid ${signalColor}; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 12px rgba(0,0,0,0.25);">
               <span style="font-size: 15px; line-height: 1;">🚦</span>
