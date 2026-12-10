@@ -1,14 +1,24 @@
 const express = require('express');
 const router = express.Router();
 const tripController = require('../controllers/tripController');
+const { authenticate, authorize } = require('../middleware/auth');
 
-router.post('/request', tripController.requestTrip);
-router.post('/qr-session', tripController.createQRSession);
-router.get('/active', tripController.getActiveTrips);
-router.get('/:id', tripController.getTripById);
-router.post('/:id/select-ambulance', tripController.selectAmbulance);
-router.post('/:id/select-hospital', tripController.selectHospital);
-router.get('/:id/corridor', tripController.getTripCorridor);
-router.patch('/:id/status', tripController.updateTripStatus);
+// Requester creates trip scoped to verified guest session
+router.post('/request', authenticate, authorize('REQUESTER'), tripController.requestTrip);
+
+// QR flow excluded in Prototype 1 (Joint SRS v1.1)
+router.post('/qr-session', authenticate, (req, res) => {
+  return res.status(410).json({ success: false, message: 'QR emergency onboarding is outside Prototype 1 scope.' });
+});
+
+// Scoped reads (Requester sees own trips; Driver sees assigned trips)
+router.get('/active', authenticate, authorize('REQUESTER', 'DRIVER'), tripController.getActiveTrips);
+router.get('/:id', authenticate, authorize('REQUESTER', 'DRIVER'), tripController.getTripById);
+router.get('/:id/corridor', authenticate, authorize('REQUESTER', 'DRIVER'), tripController.getTripCorridor);
+
+// Driver-only operational endpoints (Requester receives 403)
+router.post('/:id/select-ambulance', authenticate, authorize('DRIVER'), tripController.selectAmbulance);
+router.post('/:id/select-hospital', authenticate, authorize('DRIVER'), tripController.selectHospital);
+router.patch('/:id/status', authenticate, authorize('DRIVER'), tripController.updateTripStatus);
 
 module.exports = router;

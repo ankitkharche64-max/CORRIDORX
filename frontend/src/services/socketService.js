@@ -1,50 +1,108 @@
 import { io } from 'socket.io-client';
 
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://127.0.0.1:5000';
 
 class SocketService {
   constructor() {
     this.socket = null;
     this.isConnected = false;
+    this.currentToken = null;
+    this.connectionState = 'DISCONNECTED'; // 'CONNECTED' | 'RECONNECTING' | 'DISCONNECTED'
+    this.connectionListeners = new Set();
     this.activeSubscriptions = new Map();
   }
 
-  connect() {
-    if (this.socket && this.socket.connected) {
+  setConnectionState(nextState) {
+    this.connectionState = nextState;
+    this.connectionListeners.forEach((cb) => {
+      try {
+        cb(nextState);
+      } catch (e) {
+        console.warn('[CorridorX Socket] Listener error:', e);
+      }
+    });
+  }
+
+  getConnectionState() {
+    return this.connectionState;
+  }
+
+  subscribeConnectionState(callback) {
+    if (typeof callback !== 'function') return () => {};
+    this.connectionListeners.add(callback);
+    callback(this.connectionState);
+    return () => {
+      this.connectionListeners.delete(callback);
+    };
+  }
+
+  connect(token = null) {
+    const effectiveToken = token || this.currentToken || sessionStorage.getItem('corridorx_token');
+    if (!effectiveToken) {
+      this.setConnectionState('DISCONNECTED');
+      return null;
+    }
+
+    if (this.socket && this.currentToken === effectiveToken) {
+      if (!this.socket.connected) {
+        this.setConnectionState('RECONNECTING');
+        this.socket.connect();
+      }
       return this.socket;
     }
+
+    if (this.socket) {
+      this.socket.disconnect();
+      this.socket = null;
+    }
+
+    this.currentToken = effectiveToken;
+    this.setConnectionState('RECONNECTING');
 
     this.socket = io(BACKEND_URL, {
       transports: ['websocket', 'polling'],
       reconnectionAttempts: 10,
       reconnectionDelay: 2000,
       autoConnect: true,
-      withCredentials: true
+      withCredentials: true,
+      auth: { token: effectiveToken }
     });
 
     this.socket.on('connect', () => {
       this.isConnected = true;
-      console.log(`[CorridorX Socket] Connected to central coordination engine: ${this.socket.id}`);
-      
-      // Resubscribe to active rooms after reconnect
+      this.setConnectionState('CONNECTED');
+      console.log(`[CorridorX Socket] Connected to coordination engine: ${this.socket.id}`);
+
+      // Resubscribe to authorized active rooms after reconnect
       this.activeSubscriptions.forEach((room, roomType) => {
         this.socket.emit(`join:${roomType}`, room);
       });
     });
 
+    this.socket.on('reconnect_attempt', () => {
+      this.setConnectionState('RECONNECTING');
+    });
+
     this.socket.on('disconnect', (reason) => {
       this.isConnected = false;
+      this.setConnectionState(reason === 'io client disconnect' ? 'DISCONNECTED' : 'RECONNECTING');
       console.warn(`[CorridorX Socket] Disconnected: ${reason}`);
     });
 
     this.socket.on('connect_error', (err) => {
+      this.isConnected = false;
+      this.setConnectionState('DISCONNECTED');
       console.warn('[CorridorX Socket] Connection error:', err.message);
+    });
+
+    this.socket.on('auth:error', (payload) => {
+      console.warn('[CorridorX Socket] Auth/Room rejected:', payload);
     });
 
     return this.socket;
   }
 
-  // Room Subscription Methods
+  // Authorized Room Subscription Methods
   joinTrip(tripId) {
     if (!tripId) return;
     this.activeSubscriptions.set('trip', tripId);
@@ -61,18 +119,19 @@ class SocketService {
     }
   }
 
-  joinHospital(hospitalId) {
-    if (!hospitalId) return;
-    this.activeSubscriptions.set('hospital', hospitalId);
+  joinV2I(deviceId) {
+    if (!deviceId) return;
+    this.activeSubscriptions.set('v2i', deviceId);
     if (this.socket && this.isConnected) {
-      this.socket.emit('join:hospital', hospitalId);
+      this.socket.emit('join:v2i', deviceId);
     }
   }
 
-  joinControlCenter() {
-    this.activeSubscriptions.set('control-center', true);
+  joinV2V(deviceId) {
+    if (!deviceId) return;
+    this.activeSubscriptions.set('v2v', deviceId);
     if (this.socket && this.isConnected) {
-      this.socket.emit('join:control-center');
+      this.socket.emit('join:v2v', deviceId);
     }
   }
 
@@ -89,58 +148,40 @@ class SocketService {
     }
   }
 
-  updateHospitalStatus(hospitalId, updates) {
-    if (this.socket && this.isConnected) {
-      this.socket.emit('hospital:status', { hospitalId, ...updates });
-    }
-  }
-
   // Listeners
   onTripLocation(callback) {
-    if (!this.socket) this.connect();
+    if (!this.socket && !this.connect()) return () => {};
     this.socket.on('trip:locationUpdated', callback);
     return () => this.socket?.off('trip:locationUpdated', callback);
   }
 
   onTripEta(callback) {
-    if (!this.socket) this.connect();
+    if (!this.socket && !this.connect()) return () => {};
     this.socket.on('trip:etaUpdated', callback);
     return () => this.socket?.off('trip:etaUpdated', callback);
   }
 
   onTripStatusChanged(callback) {
-    if (!this.socket) this.connect();
+    if (!this.socket && !this.connect()) return () => {};
     this.socket.on('trip:statusChanged', callback);
     return () => this.socket?.off('trip:statusChanged', callback);
   }
 
   onCorridorUpdate(callback) {
-    if (!this.socket) this.connect();
+    if (!this.socket && !this.connect()) return () => {};
     this.socket.on('corridor:node-update', callback);
     return () => this.socket?.off('corridor:node-update', callback);
   }
 
-  onBoardUpdate(callback) {
-    if (!this.socket) this.connect();
-    this.socket.on('board:updated', callback);
-    return () => this.socket?.off('board:updated', callback);
-  }
-
-  onHospitalAlert(callback) {
-    if (!this.socket) this.connect();
-    this.socket.on('hospital:pre-alert', callback);
-    this.socket.on('hospital:incoming-casualty', callback);
-    return () => {
-      this.socket?.off('hospital:pre-alert', callback);
-      this.socket?.off('hospital:incoming-casualty', callback);
-    };
-  }
-
   disconnect() {
+    this.activeSubscriptions.clear();
+    this.currentToken = null;
     if (this.socket) {
       this.socket.disconnect();
+      this.socket = null;
       this.isConnected = false;
     }
+    this.setConnectionState('DISCONNECTED');
   }
 }
 

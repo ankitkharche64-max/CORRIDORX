@@ -1,10 +1,10 @@
 import React from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
-import { EmergencyProvider } from './context/EmergencyContext';
+import { EmergencyProvider, useEmergency } from './context/EmergencyContext';
 import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
 
-// Pages
+// Prototype 1 Pages & Views
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
 import { CustomerDashboard } from './pages/CustomerDashboard';
@@ -13,26 +13,26 @@ import { AvailableAmbulancesPage } from './pages/AvailableAmbulancesPage';
 import { HospitalSelectionPage } from './pages/HospitalSelectionPage';
 import { ActiveEmergencyPage } from './pages/ActiveEmergencyPage';
 import { AmbulanceOperatorDashboard } from './pages/AmbulanceOperatorDashboard';
-import { HospitalDashboardPage } from './pages/HospitalDashboardPage';
-import { QREmergencyPage } from './pages/QREmergencyPage';
+import V2VDashboardPage from './pages/V2VDashboardPage';
+import V2IDashboardPage from './pages/V2IDashboardPage';
 
-import { ControlCenterPage } from './pages/ControlCenterPage';
-import { useEmergency } from './context/EmergencyContext';
+function getRoleHomePath(role, authActor) {
+  if (role === 'DRIVER' || role === 'AMBULANCE') return '/driver';
+  if (role === 'V2V_DEVICE') return '/v2v';
+  if (role === 'V2I_DEVICE') return `/v2i/${authActor?.deviceId || 'V2I-DEV-01'}`;
+  return '/requester';
+}
 
 // Protected Route Wrapper ensuring unauthenticated visitors go to /login first
 function ProtectedRoute({ children, allowedRoles }) {
-  const { isAuthenticated, currentUserRole } = useEmergency();
+  const { isAuthenticated, currentUserRole, authActor } = useEmergency();
 
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
   }
 
   if (allowedRoles && !allowedRoles.includes(currentUserRole)) {
-    // Redirect to user's assigned role home
-    if (currentUserRole === 'AMBULANCE') return <Navigate to="/ambulance" replace />;
-    if (currentUserRole === 'HOSPITAL') return <Navigate to="/hospital" replace />;
-    if (currentUserRole === 'CONTROL_CENTER') return <Navigate to="/control-center" replace />;
-    return <Navigate to="/customer" replace />;
+    return <Navigate to={getRoleHomePath(currentUserRole, authActor)} replace />;
   }
 
   return children;
@@ -40,16 +40,13 @@ function ProtectedRoute({ children, allowedRoles }) {
 
 // Root Route Redirector
 function RootRoute() {
-  const { isAuthenticated, currentUserRole } = useEmergency();
+  const { isAuthenticated, currentUserRole, authActor } = useEmergency();
 
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
   }
 
-  if (currentUserRole === 'AMBULANCE') return <Navigate to="/ambulance" replace />;
-  if (currentUserRole === 'HOSPITAL') return <Navigate to="/hospital" replace />;
-  if (currentUserRole === 'CONTROL_CENTER') return <Navigate to="/control-center" replace />;
-  return <Navigate to="/customer" replace />;
+  return <Navigate to={getRoleHomePath(currentUserRole, authActor)} replace />;
 }
 
 export function App() {
@@ -60,62 +57,73 @@ export function App() {
           <Navbar />
           <main className="flex-grow">
             <Routes>
-              {/* Root opens login page first if not authenticated */}
+              {/* Entry Point */}
               <Route path="/" element={<RootRoute />} />
               <Route path="/login" element={<LoginPage />} />
               <Route path="/landing" element={<LandingPage />} />
 
-              {/* Customer Routes (Protected) */}
+              {/* Device 1: Requester Smartphone (Guest OTP Verified) */}
+              <Route path="/requester" element={
+                <ProtectedRoute allowedRoles={['REQUESTER', 'CUSTOMER']}>
+                  <CustomerDashboard />
+                </ProtectedRoute>
+              } />
               <Route path="/customer" element={
-                <ProtectedRoute allowedRoles={['CUSTOMER']}>
+                <ProtectedRoute allowedRoles={['REQUESTER', 'CUSTOMER']}>
                   <CustomerDashboard />
                 </ProtectedRoute>
               } />
               <Route path="/customer/request" element={
-                <ProtectedRoute allowedRoles={['CUSTOMER']}>
+                <ProtectedRoute allowedRoles={['REQUESTER', 'CUSTOMER']}>
                   <EmergencyRequestPage />
                 </ProtectedRoute>
               } />
               <Route path="/customer/ambulances" element={
-                <ProtectedRoute allowedRoles={['CUSTOMER']}>
+                <ProtectedRoute allowedRoles={['REQUESTER', 'CUSTOMER']}>
                   <AvailableAmbulancesPage />
                 </ProtectedRoute>
               } />
               <Route path="/customer/hospitals" element={
-                <ProtectedRoute allowedRoles={['CUSTOMER']}>
+                <ProtectedRoute allowedRoles={['REQUESTER', 'CUSTOMER']}>
                   <HospitalSelectionPage />
                 </ProtectedRoute>
               } />
               <Route path="/customer/emergency" element={
-                <ProtectedRoute allowedRoles={['CUSTOMER']}>
+                <ProtectedRoute allowedRoles={['REQUESTER', 'CUSTOMER']}>
                   <ActiveEmergencyPage />
                 </ProtectedRoute>
               } />
 
-              {/* Ambulance Pilot Cockpit (Protected) */}
+              {/* Device 2: Ambulance Driver Smartphone */}
+              <Route path="/driver" element={
+                <ProtectedRoute allowedRoles={['DRIVER', 'AMBULANCE']}>
+                  <AmbulanceOperatorDashboard />
+                </ProtectedRoute>
+              } />
               <Route path="/ambulance" element={
-                <ProtectedRoute allowedRoles={['AMBULANCE']}>
+                <ProtectedRoute allowedRoles={['DRIVER', 'AMBULANCE']}>
                   <AmbulanceOperatorDashboard />
                 </ProtectedRoute>
               } />
 
-              {/* Hospital Trauma Intake (Protected) */}
-              <Route path="/hospital" element={
-                <ProtectedRoute allowedRoles={['HOSPITAL']}>
-                  <HospitalDashboardPage />
+              {/* Device 3: V2V Simulated Maruti Suzuki Connected Vehicle */}
+              <Route path="/v2v" element={
+                <ProtectedRoute allowedRoles={['V2V_DEVICE']}>
+                  <V2VDashboardPage />
                 </ProtectedRoute>
               } />
 
-              {/* Control Center Dashboard (Protected) */}
-              <Route path="/control-center" element={
-                <ProtectedRoute allowedRoles={['CONTROL_CENTER']}>
-                  <ControlCenterPage />
+              {/* Device 4: V2I Mapped Intersection Display */}
+              <Route path="/v2i" element={
+                <ProtectedRoute allowedRoles={['V2I_DEVICE']}>
+                  <V2IDashboardPage />
                 </ProtectedRoute>
               } />
-
-              {/* QR Emergency Access (Public emergency QR scan on ambulance side) */}
-              <Route path="/qr-emergency" element={<QREmergencyPage />} />
-              <Route path="/qr-emergency/:ambulanceId" element={<QREmergencyPage />} />
+              <Route path="/v2i/:deviceId" element={
+                <ProtectedRoute allowedRoles={['V2I_DEVICE']}>
+                  <V2IDashboardPage />
+                </ProtectedRoute>
+              } />
 
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>

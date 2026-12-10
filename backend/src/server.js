@@ -4,6 +4,7 @@ const cors = require('cors');
 const { Server } = require('socket.io');
 const config = require('./config');
 const db = require('./db');
+const repository = require('./db/repository');
 const { setupCorridorEngine } = require('./socket/corridorEngine');
 
 // Import Route Handlers
@@ -14,6 +15,7 @@ const tripRoutes = require('./routes/tripRoutes');
 const boardRoutes = require('./routes/boardRoutes');
 const routeRoutes = require('./routes/routeRoutes');
 const locationRoutes = require('./routes/locationRoutes');
+const deviceRoutes = require('./routes/deviceRoutes');
 
 const app = express();
 const server = http.createServer(app);
@@ -51,6 +53,7 @@ app.use('/api/trips', tripRoutes);
 app.use('/api/boards', boardRoutes);
 app.use('/api/routes', routeRoutes);
 app.use('/api/location', locationRoutes);
+app.use('/api/devices', deviceRoutes);
 
 // Section 34: Google API & Integration Health Diagnostics
 app.get('/api/integrations/health', (req, res) => {
@@ -82,6 +85,8 @@ app.get('/api/health', (req, res) => {
   res.status(200).json({
     status: 'ONLINE',
     service: 'CorridorX Dynamic Emergency Mobility API',
+    databaseMode: repository.getDatabaseMode(),
+    demoOtpEnabled: config.demoOtpEnabled,
     uptimeSeconds: Math.floor(process.uptime()),
     timestamp: new Date().toISOString(),
     metrics: {

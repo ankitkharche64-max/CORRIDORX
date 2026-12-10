@@ -3,6 +3,7 @@ import { useLiveLocation } from '../hooks/useLiveLocation';
 import { geoapifyService, hasGeoapifyKey } from '../services/geoapifyService';
 import { hospitalService } from '../services/hospitalService';
 import { corridorService } from '../services/corridorService';
+import socketService from '../services/socketService';
 import { DEMO_CONFIG } from '../data/demoConfig';
 import { mockHospitals } from '../data/mockHospitals';
 import { mockRouteNodes, mockEmergencyPathWaypoints } from '../data/mockRouteNodes';
@@ -197,14 +198,28 @@ const calculateDistanceMeters = (lat1, lon1, lat2, lon2) => {
 };
 
 export const EmergencyProvider = ({ children }) => {
-  // Authentication State: Session-persisted
-  const [isAuthenticated, setIsAuthenticated] = useState(() => {
-    return Boolean(sessionStorage.getItem('corridorx_auth'));
+  const API_BASE = import.meta.env.VITE_BACKEND_URL || 'http://127.0.0.1:5000';
+
+  // Authentication State: Session-persisted JWT + Actor
+  const [authToken, setAuthToken] = useState(() => sessionStorage.getItem('corridorx_token') || null);
+  const [authActor, setAuthActor] = useState(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem('corridorx_actor') || 'null');
+    } catch {
+      return null;
+    }
   });
 
-  // Roles: 'CUSTOMER' | 'AMBULANCE' | 'HOSPITAL' | 'CONTROL_CENTER'
+  const [isAuthenticated, setIsAuthenticated] = useState(() => {
+    return Boolean(sessionStorage.getItem('corridorx_token') && sessionStorage.getItem('corridorx_auth'));
+  });
+
+  // Prototype 1 Roles: 'REQUESTER' | 'DRIVER' | 'V2V_DEVICE' | 'V2I_DEVICE'
   const [currentUserRole, setCurrentUserRole] = useState(() => {
-    return sessionStorage.getItem('corridorx_role') || 'CUSTOMER';
+    const raw = sessionStorage.getItem('corridorx_role') || 'REQUESTER';
+    if (raw === 'CUSTOMER') return 'REQUESTER';
+    if (raw === 'AMBULANCE') return 'DRIVER';
+    return raw;
   });
 
   // User Profile
@@ -213,13 +228,32 @@ export const EmergencyProvider = ({ children }) => {
 
   // Driver state
   const [driverDutyStatus, setDriverDutyStatus] = useState('ONLINE');
-  const [activeDriver, setActiveDriver] = useState({
-    id: 'AMB-101',
-    name: 'Vikram Jadhav',
-    phone: '+91 98220 11011',
-    vehicleNumber: 'MH 12 AB 1011',
-    rating: 4.9,
-    agency: 'CorridorX Emergency Medical Fleet'
+  const [activeDriver, setActiveDriver] = useState(() => {
+    const savedActor = (() => {
+      try {
+        return JSON.parse(sessionStorage.getItem('corridorx_actor') || 'null');
+      } catch {
+        return null;
+      }
+    })();
+    if (savedActor && savedActor.role === 'DRIVER') {
+      return {
+        id: savedActor.ambulanceId || 'AMB-101',
+        name: savedActor.name || 'Vikram Jadhav',
+        phone: savedActor.phone || '+91 98220 11011',
+        vehicleNumber: savedActor.ambulance?.vehicle_number || 'MH 12 AB 1011',
+        rating: 4.9,
+        agency: 'CorridorX Emergency Medical Fleet'
+      };
+    }
+    return {
+      id: 'AMB-101',
+      name: 'Vikram Jadhav',
+      phone: '+91 98220 11011',
+      vehicleNumber: 'MH 12 AB 1011',
+      rating: 4.9,
+      agency: 'CorridorX Emergency Medical Fleet'
+    };
   });
 
   // Real Device GPS (optional browser capability)
@@ -944,38 +978,117 @@ export const EmergencyProvider = ({ children }) => {
     calculateRouteToHospital(pickup, selectedHospital);
   }, []);
 
-  // Auth Handlers
-  const loginAsCustomer = (name = DEMO_CONFIG.patient.name, phone = DEMO_CONFIG.patient.phone) => {
+  // Synchronize Socket.IO authenticated connection with current session
+  useEffect(() => {
+    if (!authToken || !isAuthenticated || !authActor) {
+      socketService.disconnect();
+      return;
+    }
+
+    socketService.connect(authToken);
+    if (authActor.role === 'DRIVER' && authActor.ambulanceId) {
+      socketService.joinAmbulance(authActor.ambulanceId);
+    } else if (authActor.role === 'V2I_DEVICE' && authActor.deviceId) {
+      socketService.joinV2I(authActor.deviceId);
+    } else if (authActor.role === 'V2V_DEVICE' && authActor.deviceId) {
+      socketService.joinV2V(authActor.deviceId);
+    }
+  }, [authToken, isAuthenticated, authActor]);
+
+  // Helper to commit authenticated session
+  const commitAuthSession = (token, actor, displayName = null) => {
     sessionStorage.setItem('corridorx_auth', 'true');
-    sessionStorage.setItem('corridorx_role', 'CUSTOMER');
-    sessionStorage.setItem('corridorx_user_name', name);
-    sessionStorage.setItem('corridorx_user_phone', phone);
-    setCurrentUserRole('CUSTOMER');
+    sessionStorage.setItem('corridorx_token', token);
+    sessionStorage.setItem('corridorx_role', actor.role);
+    sessionStorage.setItem('corridorx_actor', JSON.stringify(actor));
+    if (displayName || actor.name) {
+      sessionStorage.setItem('corridorx_user_name', displayName || actor.name);
+      setUserName(displayName || actor.name);
+    }
+    if (actor.contactNumber || actor.phone) {
+      sessionStorage.setItem('corridorx_user_phone', actor.contactNumber || actor.phone);
+      setUserPhone(actor.contactNumber || actor.phone);
+    }
+    setAuthToken(token);
+    setAuthActor(actor);
+    setCurrentUserRole(actor.role);
     setIsAuthenticated(true);
-    setUserName(name);
-    setUserPhone(phone);
+  };
+
+  // Auth Handlers (Backend JWT + RBAC)
+  const loginWithGuestSession = ({ token, actor, name }) => {
+    commitAuthSession(token, actor, name || 'Guest Requester');
     resetDemo();
   };
 
+  const loginWithDriverCredentials = ({ token, actor }) => {
+    commitAuthSession(token, actor, actor.name);
+    const driverAmb = availableAmbulances.find(a => a.id === actor.ambulanceId) || availableAmbulances[0];
+    if (driverAmb) {
+      assignAmbulance(driverAmb);
+    }
+    setActiveDriver({
+      id: actor.ambulanceId || 'AMB-101',
+      name: actor.name,
+      phone: actor.phone || '+91 98220 11011',
+      vehicleNumber: actor.ambulance?.vehicle_number || driverAmb?.vehicleNumber || 'MH 12 AB 1011',
+      rating: 4.9,
+      agency: 'CorridorX Emergency Medical Fleet'
+    });
+    const availability = actor.ambulance?.availability_state || actor.ambulance?.status || 'AVAILABLE';
+    setDriverDutyStatus(availability === 'OFFLINE' ? 'OFFLINE' : 'ONLINE');
+  };
+
+  const loginWithDeviceCredentials = ({ token, actor }) => {
+    commitAuthSession(token, actor, actor.intersectionName || actor.makeModel || actor.deviceId);
+  };
+
+  // Legacy aliases preserved for internal caller compatibility
+  const loginAsCustomer = (name = DEMO_CONFIG.patient.name, phone = DEMO_CONFIG.patient.phone) => {
+    setUserName(name);
+    setUserPhone(phone);
+  };
+
   const loginAsDriver = (unitId = 'AMB-101') => {
-    sessionStorage.setItem('corridorx_auth', 'true');
-    sessionStorage.setItem('corridorx_role', 'AMBULANCE');
-    setCurrentUserRole('AMBULANCE');
-    setIsAuthenticated(true);
     const amb = availableAmbulances.find(a => a.id === unitId) || availableAmbulances[0];
-    assignAmbulance(amb);
+    if (amb) assignAmbulance(amb);
   };
 
   const logout = () => {
     sessionStorage.removeItem('corridorx_auth');
+    sessionStorage.removeItem('corridorx_token');
     sessionStorage.removeItem('corridorx_role');
+    sessionStorage.removeItem('corridorx_actor');
     sessionStorage.removeItem('corridorx_user_name');
     sessionStorage.removeItem('corridorx_user_phone');
+    socketService.disconnect();
+    setAuthToken(null);
+    setAuthActor(null);
     setIsAuthenticated(false);
   };
 
-  const toggleDriverDuty = () => {
-    setDriverDutyStatus(prev => prev === 'ONLINE' ? 'OFFLINE' : 'ONLINE');
+  const toggleDriverDuty = async () => {
+    const nextDuty = driverDutyStatus === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
+    setDriverDutyStatus(nextDuty);
+
+    if (authToken && activeDriver?.id) {
+      try {
+        await fetch(`${API_BASE}/api/ambulances/${activeDriver.id}/status`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`
+          },
+          body: JSON.stringify({
+            status: nextDuty === 'ONLINE' ? 'AVAILABLE' : 'OFFLINE',
+            availability_state: nextDuty === 'ONLINE' ? 'AVAILABLE' : 'OFFLINE'
+          })
+        });
+        socketService.updateAmbulanceStatus(activeDriver.id, nextDuty === 'ONLINE' ? 'AVAILABLE' : 'OFFLINE');
+      } catch (err) {
+        console.warn('[Duty Toggle] Backend sync error:', err.message);
+      }
+    }
   };
 
   const emergencyRequest = {
@@ -1073,7 +1186,12 @@ export const EmergencyProvider = ({ children }) => {
         setTripStatus,
         corridorStatus,
         isAuthenticated,
+        authToken,
+        authActor,
         currentUserRole,
+        loginWithGuestSession,
+        loginWithDriverCredentials,
+        loginWithDeviceCredentials,
         loginAsCustomer,
         loginAsDriver,
         logout,

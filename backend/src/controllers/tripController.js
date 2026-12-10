@@ -1,4 +1,6 @@
 const db = require('../db');
+const repository = require('../db/repository');
+const { authorizeTripAccess } = require('../middleware/auth');
 
 // Valid trip lifecycle statuses
 const VALID_STATUSES = [
@@ -28,7 +30,8 @@ exports.requestTrip = async (req, res) => {
       notes = ''
     } = req.body;
 
-    if (!patient_name || !contact || !emergency_type) {
+    const effectiveContact = contact || (req.auth && req.auth.contactNumber);
+    if (!patient_name || !effectiveContact || !emergency_type) {
       return res.status(400).json({
         success: false,
         message: 'Patient name, contact number, and emergency type are required.'
@@ -42,21 +45,44 @@ exports.requestTrip = async (req, res) => {
       });
     }
 
+    const requestId = `REQ-CX-${Date.now().toString().slice(-6)}`;
     const tripId = `TRIP-CX-${Date.now().toString().slice(-4)}`;
+    const victimCount = Number(req.body.victim_count) || 1;
+    const reqRecord = {
+      id: requestId,
+      guest_session_id: req.auth.guestSessionId,
+      requester_user_id: null,
+      contact_number: effectiveContact,
+      patient_name,
+      emergency_type,
+      victim_count: victimCount,
+      pickup_lat: parseFloat(pickup_lat),
+      pickup_lng: parseFloat(pickup_lng),
+      pickup_address: pickup_address || `Coordinates (${parseFloat(pickup_lat).toFixed(4)}, ${parseFloat(pickup_lng).toFixed(4)})`,
+      status: 'REQUEST_CREATED'
+    };
+
     const newTrip = {
       id: tripId,
-      customerId: req.user ? req.user.id : `CUST-${Date.now().toString().slice(-4)}`,
+      request_id: requestId,
+      guest_session_id: req.auth.guestSessionId,
+      customerId: req.auth.id,
       ambulanceId: null,
+      ambulance_id: null,
       hospitalId: null,
+      hospital_id: null,
       emergencyType: emergency_type,
+      emergency_type,
+      victim_count: victimCount,
       patient_name,
-      contact,
-      pickup_address: pickup_address || `Coordinates (${parseFloat(pickup_lat).toFixed(4)}, ${parseFloat(pickup_lng).toFixed(4)})`,
+      contact: effectiveContact,
+      pickup_address: reqRecord.pickup_address,
       pickupLatitude: parseFloat(pickup_lat),
       pickupLongitude: parseFloat(pickup_lng),
       destinationLatitude: destination_lat ? parseFloat(destination_lat) : null,
       destinationLongitude: destination_lng ? parseFloat(destination_lng) : null,
       status: 'REQUESTED',
+      state: 'REQUEST_CREATED',
       routePolyline: null,
       distanceMeters: 3500,
       etaSeconds: 360,
@@ -68,14 +94,14 @@ exports.requestTrip = async (req, res) => {
       notes
     };
 
-    db.trips.insert(newTrip);
+    await repository.createEmergencyRequestAndTrip(reqRecord, newTrip);
     db.recordTripTransition(tripId, 'NONE', 'REQUESTED', { patient_name, emergency_type });
+    await repository.logAudit('trip', tripId, 'TRIP_REQUESTED', req.auth.role, req.auth.id, { emergency_type, victimCount });
 
-    // Notify control center and available ambulances via Socket.IO
+    // Notify scoped trip room only (no unauthenticated global PII broadcast)
     const io = req.app.get('io');
     if (io) {
-      io.to('channel:control-center').emit('trip:created', { trip: newTrip });
-      io.emit('trip:created', { trip: newTrip });
+      io.to(`trip:${tripId}`).emit('trip:created', { trip: newTrip });
     }
 
     return res.status(201).json({
@@ -98,32 +124,45 @@ exports.selectAmbulance = async (req, res) => {
       return res.status(400).json({ success: false, message: 'ambulance_id is required.' });
     }
 
-    const ambulance = db.ambulances.findById(ambulance_id);
+    const ambulance = await repository.findAmbulanceById(ambulance_id);
     if (!ambulance) {
       return res.status(404).json({ success: false, message: 'Ambulance not found.' });
     }
 
-    const trip = db.trips.findById(id);
+    if (req.auth && req.auth.role === 'DRIVER' && req.auth.ambulanceId !== ambulance.id) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied: driver can only assign their own ambulance.'
+      });
+    }
+
+    const trip = await repository.findTripById(id);
     if (!trip) {
       return res.status(404).json({ success: false, message: 'Trip not found.' });
     }
 
-    const oldStatus = trip.status;
-    const updatedTrip = db.trips.update(id, {
+    const oldStatus = trip.status || trip.state;
+    const acceptedAt = new Date().toISOString();
+    const updatedTrip = await repository.updateTrip(id, {
       ambulanceId: ambulance.id,
       ambulance_id: ambulance.id,
       status: 'ASSIGNED',
-      acceptedAt: new Date().toISOString()
+      state: 'AMBULANCE_ASSIGNED',
+      acceptedAt,
+      accepted_at: acceptedAt
     });
 
-    db.ambulances.update(ambulance.id, { status: 'DISPATCHED' });
+    await repository.updateAmbulance(ambulance.id, {
+      status: 'DISPATCHED',
+      availability_state: 'EN_ROUTE_PICKUP'
+    });
     db.recordTripTransition(id, oldStatus, 'ASSIGNED', { ambulance_id: ambulance.id });
+    await repository.logAudit('trip', id, 'AMBULANCE_ASSIGNED', req.auth.role, req.auth.id, { ambulance_id: ambulance.id });
 
     const io = req.app.get('io');
     if (io) {
       io.to(`trip:${id}`).emit('trip:assigned', { tripId: id, ambulance });
       io.to(`ambulance:${ambulance.id}`).emit('trip:assigned', { trip: updatedTrip });
-      io.to('channel:control-center').emit('trip:assigned', { tripId: id, ambulanceId: ambulance.id });
     }
 
     return res.status(200).json({
@@ -147,26 +186,33 @@ exports.selectHospital = async (req, res) => {
       return res.status(400).json({ success: false, message: 'hospital_id is required.' });
     }
 
-    const hospital = db.hospitals.findById(hospital_id);
+    const hospitals = await repository.findHospitals();
+    const hospital = hospitals.find((h) => h.id === hospital_id);
     if (!hospital) {
       return res.status(404).json({ success: false, message: 'Hospital not found.' });
     }
 
-    const trip = db.trips.findById(id);
+    const trip = await repository.findTripById(id);
     if (!trip) {
       return res.status(404).json({ success: false, message: 'Trip not found.' });
     }
 
-    const oldStatus = trip.status;
-    const updatedTrip = db.trips.update(id, {
+    if (!authorizeTripAccess(trip, req.auth)) {
+      return res.status(403).json({ success: false, message: 'Access denied: you are not authorized for this trip.' });
+    }
+
+    const oldStatus = trip.status || trip.state;
+    const updatedTrip = await repository.updateTrip(id, {
       hospitalId: hospital.id,
       hospital_id: hospital.id,
       destinationLatitude: hospital.latitude,
       destinationLongitude: hospital.longitude,
-      status: 'EN_ROUTE_HOSPITAL'
+      status: 'EN_ROUTE_HOSPITAL',
+      state: 'EN_ROUTE_HOSPITAL'
     });
 
     db.recordTripTransition(id, oldStatus, 'EN_ROUTE_HOSPITAL', { hospital_id: hospital.id });
+    await repository.logAudit('trip', id, 'HOSPITAL_SELECTED', req.auth.role, req.auth.id, { hospital_id: hospital.id });
 
     // Initialize corridor nodes for this trip
     const existingNodes = db.corridor_nodes.find(n => n.trip_id === id);
@@ -185,8 +231,6 @@ exports.selectHospital = async (req, res) => {
     const io = req.app.get('io');
     if (io) {
       io.to(`trip:${id}`).emit('trip:statusChanged', { tripId: id, status: 'EN_ROUTE_HOSPITAL', hospital });
-      io.to(`hospital:${hospital.id}`).emit('hospital:incoming-casualty', { trip: updatedTrip, hospital });
-      io.to('channel:control-center').emit('corridor:activated', { tripId: id, hospitalId: hospital.id });
     }
 
     return res.status(200).json({
@@ -204,19 +248,22 @@ exports.selectHospital = async (req, res) => {
 exports.getTripCorridor = async (req, res) => {
   try {
     const { id } = req.params;
-    const trip = db.trips.findById(id) || db.trips.find()[0];
+    const trip = await repository.findTripById(id);
     if (!trip) {
       return res.status(404).json({ success: false, message: 'Trip not found.' });
     }
 
-    let nodes = db.corridor_nodes.find(n => n.trip_id === trip.id);
-    if (nodes.length === 0) {
-      nodes = db.corridor_nodes.find(n => n.trip_id === 'TRIP-CX-8841');
+    if (!authorizeTripAccess(trip, req.auth)) {
+      return res.status(403).json({ success: false, message: 'Access denied: you are not authorized to view this trip.' });
     }
 
-    const boards = db.digital_boards.find();
-    const ambulance = (trip.ambulanceId || trip.ambulance_id) ? db.ambulances.findById(trip.ambulanceId || trip.ambulance_id) : null;
-    const hospital = (trip.hospitalId || trip.hospital_id) ? db.hospitals.findById(trip.hospitalId || trip.hospital_id) : null;
+    const nodes = db.corridor_nodes.find(n => n.trip_id === trip.id);
+    const boards = [];
+    const ambId = trip.ambulanceId || trip.ambulance_id;
+    const hospId = trip.hospitalId || trip.hospital_id;
+    const ambulance = ambId ? await repository.findAmbulanceById(ambId) : null;
+    const hospitals = hospId ? await repository.findHospitals() : [];
+    const hospital = hospId ? hospitals.find((h) => h.id === hospId) || null : null;
 
     return res.status(200).json({
       success: true,
@@ -294,16 +341,23 @@ exports.createQRSession = async (req, res) => {
 
 exports.getActiveTrips = async (req, res) => {
   try {
-    const activeTrips = db.trips.find(t => t.status !== 'COMPLETED' && t.status !== 'CANCELLED');
-    const enriched = activeTrips.map(trip => {
-      const ambulance = (trip.ambulanceId || trip.ambulance_id) ? db.ambulances.findById(trip.ambulanceId || trip.ambulance_id) : null;
-      const hospital = (trip.hospitalId || trip.hospital_id) ? db.hospitals.findById(trip.hospitalId || trip.hospital_id) : null;
+    const scopedTrips = await repository.findTripsForActor(req.auth);
+    const activeTrips = scopedTrips.filter((t) => {
+      const s = t.status || t.state;
+      return s !== 'COMPLETED' && s !== 'CANCELLED';
+    });
+    const hospitals = await repository.findHospitals();
+    const enriched = await Promise.all(activeTrips.map(async (trip) => {
+      const ambId = trip.ambulanceId || trip.ambulance_id;
+      const hospId = trip.hospitalId || trip.hospital_id;
+      const ambulance = ambId ? await repository.findAmbulanceById(ambId) : null;
+      const hospital = hospId ? hospitals.find((h) => h.id === hospId) || null : null;
       return {
         ...trip,
         ambulance,
         hospital
       };
-    });
+    }));
 
     return res.status(200).json({
       success: true,
@@ -317,12 +371,20 @@ exports.getActiveTrips = async (req, res) => {
 
 exports.getTripById = async (req, res) => {
   try {
-    const trip = db.trips.findById(req.params.id);
+    const trip = await repository.findTripById(req.params.id);
     if (!trip) {
       return res.status(404).json({ success: false, message: 'Trip not found.' });
     }
-    const ambulance = (trip.ambulanceId || trip.ambulance_id) ? db.ambulances.findById(trip.ambulanceId || trip.ambulance_id) : null;
-    const hospital = (trip.hospitalId || trip.hospital_id) ? db.hospitals.findById(trip.hospitalId || trip.hospital_id) : null;
+
+    if (!authorizeTripAccess(trip, req.auth)) {
+      return res.status(403).json({ success: false, message: 'Access denied: you cannot view another user\'s trip.' });
+    }
+
+    const ambId = trip.ambulanceId || trip.ambulance_id;
+    const hospId = trip.hospitalId || trip.hospital_id;
+    const ambulance = ambId ? await repository.findAmbulanceById(ambId) : null;
+    const hospitals = hospId ? await repository.findHospitals() : [];
+    const hospital = hospId ? hospitals.find((h) => h.id === hospId) || null : null;
 
     return res.status(200).json({ success: true, trip, ambulance, hospital });
   } catch (err) {
@@ -342,40 +404,51 @@ exports.updateTripStatus = async (req, res) => {
       });
     }
 
-    const trip = db.trips.findById(tripId);
+    const trip = await repository.findTripById(tripId);
     if (!trip) {
       return res.status(404).json({ success: false, message: 'Trip not found.' });
     }
 
-    const oldStatus = trip.status;
-    const updates = { status };
+    if (!authorizeTripAccess(trip, req.auth)) {
+      return res.status(403).json({ success: false, message: 'Access denied: driver is not assigned to this trip.' });
+    }
+
+    const oldStatus = trip.status || trip.state;
+    const updates = { status, state: status };
 
     if (status === 'ACCEPTED') {
-      updates.acceptedAt = new Date().toISOString();
+      const ts = new Date().toISOString();
+      updates.acceptedAt = ts;
+      updates.accepted_at = ts;
     } else if (status === 'EN_ROUTE_PICKUP') {
       updates.startedAt = updates.startedAt || new Date().toISOString();
     } else if (status === 'PATIENT_ONBOARD') {
-      updates.arrivedPickupAt = new Date().toISOString();
+      const ts = new Date().toISOString();
+      updates.arrivedPickupAt = ts;
+      updates.pickup_confirmed_at = ts;
     } else if (status === 'ARRIVED_HOSPITAL' || status === 'ARRIVED') {
       updates.arrivedHospitalAt = new Date().toISOString();
       updates.distanceMeters = 0;
       updates.etaSeconds = 0;
     } else if (status === 'COMPLETED') {
-      updates.completedAt = new Date().toISOString();
+      const ts = new Date().toISOString();
+      updates.completedAt = ts;
+      updates.completed_at = ts;
       updates.distanceMeters = 0;
       updates.etaSeconds = 0;
     }
 
-    const updated = db.trips.update(tripId, updates);
-    db.recordTripTransition(tripId, oldStatus, status, { actorId: req.user ? req.user.id : 'SYSTEM' });
+    const updated = await repository.updateTrip(tripId, updates);
+    db.recordTripTransition(tripId, oldStatus, status, { actorId: req.auth ? req.auth.id : 'SYSTEM' });
+    await repository.logAudit('trip', tripId, 'TRIP_STATUS_UPDATED', req.auth.role, req.auth.id, { fromStatus: oldStatus, status });
 
-    // Real-time notification over Socket.IO rooms
+    // Real-time notification over authorized Socket.IO rooms
     const io = req.app.get('io');
     if (io) {
       io.to(`trip:${tripId}`).emit('trip:statusChanged', { tripId, fromStatus: oldStatus, status });
-      io.to('channel:control-center').emit('trip:statusChanged', { tripId, fromStatus: oldStatus, status });
-      if (updated.hospitalId || updated.hospital_id) {
-        io.to(`hospital:${updated.hospitalId || updated.hospital_id}`).emit('trip:statusChanged', { tripId, status });
+      const ambId = updated.ambulanceId || updated.ambulance_id;
+      if (ambId) {
+        io.to(`ambulance:${ambId}`).emit('trip:statusChanged', { tripId, fromStatus: oldStatus, status });
       }
     }
 

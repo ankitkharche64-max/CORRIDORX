@@ -1,4 +1,6 @@
 const db = require('../db');
+const repository = require('../db/repository');
+const { resolveActorFromToken, authorizeTripAccess } = require('../middleware/auth');
 
 // Calculate distance in meters between two lat/lon points (Haversine)
 const calculateDistanceMeters = (lat1, lon1, lat2, lon2) => {
@@ -19,45 +21,105 @@ const ACTIVE_DISTANCE = parseInt(process.env.ACTIVE_DISTANCE || '200', 10);
 const PASSED_DISTANCE = parseInt(process.env.PASSED_DISTANCE || '50', 10);
 
 const setupCorridorEngine = (io) => {
+  // Enforce JWT authentication during Socket.IO handshake (Prototype 1 RBAC)
+  io.use(async (socket, next) => {
+    try {
+      const headerAuth = socket.handshake?.headers?.authorization;
+      const bearerToken = typeof headerAuth === 'string' && headerAuth.startsWith('Bearer ')
+        ? headerAuth.slice(7).trim()
+        : null;
+      const token = socket.handshake?.auth?.token || bearerToken;
+
+      if (!token) {
+        return next(new Error('AUTH_REQUIRED: Socket connection requires a valid JWT token.'));
+      }
+
+      const actor = await resolveActorFromToken(token);
+      socket.data.auth = actor;
+      return next();
+    } catch (err) {
+      return next(new Error(`AUTH_INVALID: ${err.message || 'Invalid token'}`));
+    }
+  });
+
   io.on('connection', (socket) => {
-    console.log(`[Socket] Client connected: ${socket.id}`);
+    const auth = socket.data.auth;
+    console.log(`[Socket] Client connected: ${socket.id} (${auth?.role}:${auth?.id})`);
 
     // ------------------------------------------------------------------
-    // Room Subscriptions
+    // Authorized Role & Ownership Room Subscriptions
     // ------------------------------------------------------------------
-    socket.on('join:trip', (tripId) => {
-      if (tripId) {
-        socket.join(`trip:${tripId}`);
-        console.log(`[Socket] ${socket.id} joined room: trip:${tripId}`);
+    socket.on('join:trip', async (tripId, ack) => {
+      if (!tripId) {
+        if (typeof ack === 'function') ack({ ok: false, message: 'tripId is required.' });
+        return;
       }
+      const trip = await repository.findTripById(tripId);
+      if (!trip || !authorizeTripAccess(trip, socket.data.auth)) {
+        socket.emit('auth:error', { event: 'join:trip', message: 'Access denied for trip room.' });
+        if (typeof ack === 'function') ack({ ok: false, message: 'Access denied for trip room.' });
+        return;
+      }
+      socket.join(`trip:${tripId}`);
+      if (typeof ack === 'function') ack({ ok: true, room: `trip:${tripId}` });
     });
 
-    socket.on('join:ambulance', (ambulanceId) => {
-      if (ambulanceId) {
-        socket.join(`ambulance:${ambulanceId}`);
-        console.log(`[Socket] ${socket.id} joined room: ambulance:${ambulanceId}`);
+    socket.on('join:ambulance', (ambulanceId, ack) => {
+      const actor = socket.data.auth;
+      if (!actor || actor.role !== 'DRIVER' || actor.ambulanceId !== ambulanceId) {
+        socket.emit('auth:error', { event: 'join:ambulance', message: 'Access denied for ambulance room.' });
+        if (typeof ack === 'function') ack({ ok: false, message: 'Access denied for ambulance room.' });
+        return;
       }
+      socket.join(`ambulance:${ambulanceId}`);
+      if (typeof ack === 'function') ack({ ok: true, room: `ambulance:${ambulanceId}` });
     });
 
-    socket.on('join:hospital', (hospitalId) => {
-      if (hospitalId) {
-        socket.join(`hospital:${hospitalId}`);
-        console.log(`[Socket] ${socket.id} joined room: hospital:${hospitalId}`);
+    socket.on('join:v2i', (deviceId, ack) => {
+      const actor = socket.data.auth;
+      if (!actor || actor.role !== 'V2I_DEVICE' || actor.deviceId !== deviceId) {
+        socket.emit('auth:error', { event: 'join:v2i', message: 'Access denied: V2I device scope mismatch.' });
+        if (typeof ack === 'function') ack({ ok: false, message: 'Access denied: V2I device scope mismatch.' });
+        return;
       }
+      socket.join(`v2i:${deviceId}`);
+      if (typeof ack === 'function') ack({ ok: true, room: `v2i:${deviceId}` });
     });
 
-    socket.on('join:control-center', () => {
-      socket.join('control-center');
-      socket.join('channel:control-center');
-      console.log(`[Socket] ${socket.id} joined room: control-center`);
+    socket.on('join:v2v', (deviceId, ack) => {
+      const actor = socket.data.auth;
+      if (!actor || actor.role !== 'V2V_DEVICE' || actor.deviceId !== deviceId) {
+        socket.emit('auth:error', { event: 'join:v2v', message: 'Access denied: V2V device scope mismatch.' });
+        if (typeof ack === 'function') ack({ ok: false, message: 'Access denied: V2V device scope mismatch.' });
+        return;
+      }
+      socket.join(`v2v:${deviceId}`);
+      if (typeof ack === 'function') ack({ ok: true, room: `v2v:${deviceId}` });
+    });
+
+    socket.on('join:hospital', (_hospitalId, ack) => {
+      socket.emit('auth:error', { event: 'join:hospital', message: 'Hospital portal room is excluded from Prototype 1.' });
+      if (typeof ack === 'function') ack({ ok: false, message: 'Hospital portal room is excluded from Prototype 1.' });
+    });
+
+    socket.on('join:control-center', (...args) => {
+      const ack = typeof args[args.length - 1] === 'function' ? args[args.length - 1] : null;
+      socket.emit('auth:error', { event: 'join:control-center', message: 'Control Center room is excluded from Prototype 1.' });
+      if (ack) ack({ ok: false, message: 'Control Center room is excluded from Prototype 1.' });
     });
 
     // ------------------------------------------------------------------
     // Ambulance Real-Time Telemetry & Corridor Processing
     // ------------------------------------------------------------------
-    socket.on('ambulance:telemetry', (data) => {
+    socket.on('ambulance:telemetry', async (data) => {
+      const actor = socket.data.auth;
+      const ambulanceId = data?.ambulanceId || actor?.ambulanceId;
+      if (!actor || actor.role !== 'DRIVER' || !ambulanceId || actor.ambulanceId !== ambulanceId) {
+        socket.emit('auth:error', { event: 'ambulance:telemetry', message: 'Only the assigned authenticated driver can publish telemetry.' });
+        return;
+      }
+
       const {
-        ambulanceId = 'AMB-102',
         tripId = 'TRIP-CX-8841',
         latitude,
         longitude,
@@ -97,12 +159,13 @@ const setupCorridorEngine = (io) => {
       }
 
       // 1. Update Ambulance Location in DB
-      db.ambulances.update(ambulanceId, {
+      await repository.updateAmbulance(ambulanceId, {
         latitude: parsedLat,
         longitude: parsedLng,
         heading,
         speed_kmh: speed,
-        last_telemetry_time: timestamp
+        last_telemetry_time: timestamp,
+        gps_timestamp: new Date(timestamp).toISOString()
       });
 
       // 2. Persist Location History
@@ -131,8 +194,7 @@ const setupCorridorEngine = (io) => {
       };
 
       io.to(`trip:${tripId}`).emit('trip:locationUpdated', locationPayload);
-      io.to('control-center').emit('trip:locationUpdated', locationPayload);
-      io.to('channel:control-center').emit('trip:locationUpdated', locationPayload);
+      io.to(`ambulance:${ambulanceId}`).emit('trip:locationUpdated', locationPayload);
 
       // 4. Calculate Distance & ETA to Destination Hospital
       const trip = db.trips.findById(tripId);
@@ -164,8 +226,7 @@ const setupCorridorEngine = (io) => {
         };
 
         io.to(`trip:${tripId}`).emit('trip:etaUpdated', etaPayload);
-        io.to(`hospital:${hospital.id}`).emit('trip:etaUpdated', etaPayload);
-        io.to('control-center').emit('trip:etaUpdated', etaPayload);
+        io.to(`ambulance:${ambulanceId}`).emit('trip:etaUpdated', etaPayload);
       }
 
       // 5. Dynamic Corridor Handover Calculation
@@ -220,13 +281,13 @@ const setupCorridorEngine = (io) => {
         let line3 = 'LANE CLEARING STANDBY';
 
         if (boardStatus === 'ACTIVE') {
-          line1 = '🚨 EMERGENCY AMBULANCE INCOMING';
-          line2 = 'CLEAR RIGHT LANE IMMEDIATELY';
-          line3 = `SPEED: ${speed} KM/H • SIGNAL HELD GREEN`;
+          line1 = '🚨 EMERGENCY AMBULANCE APPROACHING';
+          line2 = 'ADVISORY: YIELD / CLEAR LANE SAFELY';
+          line3 = `SPEED: ${speed} KM/H • AWARENESS ACTIVE`;
         } else if (boardStatus === 'PREPARING') {
-          line1 = '⚠️ APPROACHING EMERGENCY CORRIDOR';
-          line2 = 'PREPARE TO MERGE LEFT';
-          line3 = 'TRANSIT SIGNAL OVERRIDE IN 30s';
+          line1 = '⚠️ AMBULANCE EN ROUTE IN AREA';
+          line2 = 'PREPARE TO YIELD RIGHT OF WAY';
+          line3 = 'ADVISORY CORRIDOR MONITORING';
         }
 
         db.digital_boards.update(board.id, {
@@ -245,11 +306,10 @@ const setupCorridorEngine = (io) => {
           message_line3: line3
         };
 
-        io.to('control-center').emit('board:updated', boardPayload);
         return boardPayload;
       });
 
-      // Broadcast complete corridor state
+      // Broadcast complete corridor state to authorized trip room
       io.to(`trip:${tripId}`).emit('corridor:node-update', {
         tripId,
         ambulanceId,
@@ -257,35 +317,33 @@ const setupCorridorEngine = (io) => {
         boards: updatedBoards,
         timestamp: new Date().toISOString()
       });
-      io.to('control-center').emit('corridor:node-update', {
-        tripId,
-        ambulanceId,
-        nodes: updatedNodes,
-        boards: updatedBoards,
-        timestamp: new Date().toISOString()
+    });
+
+    // ------------------------------------------------------------------
+    // Ambulance Duty Status Changes (Enforces DRIVER ownership)
+    // ------------------------------------------------------------------
+    socket.on('ambulance:status', async ({ ambulanceId, status }) => {
+      const actor = socket.data.auth;
+      const targetAmbulanceId = ambulanceId || actor?.ambulanceId;
+      if (!actor || actor.role !== 'DRIVER' || !targetAmbulanceId || actor.ambulanceId !== targetAmbulanceId) {
+        socket.emit('auth:error', { event: 'ambulance:status', message: 'Access denied for ambulance status update.' });
+        return;
+      }
+      await repository.updateAmbulance(targetAmbulanceId, {
+        status,
+        availability_state: status
+      });
+      io.to(`ambulance:${targetAmbulanceId}`).emit('ambulance:statusUpdated', {
+        ambulanceId: targetAmbulanceId,
+        status
       });
     });
 
     // ------------------------------------------------------------------
-    // Ambulance Duty Status Changes
+    // Hospital Status Updates (Excluded in Prototype 1)
     // ------------------------------------------------------------------
-    socket.on('ambulance:status', ({ ambulanceId, status }) => {
-      db.ambulances.update(ambulanceId, { status });
-      io.to('control-center').emit('ambulance:statusUpdated', { ambulanceId, status });
-    });
-
-    // ------------------------------------------------------------------
-    // Hospital Status Updates
-    // ------------------------------------------------------------------
-    socket.on('hospital:status', ({ hospitalId, receiving_status, trauma_status, icu_beds }) => {
-      const updates = {};
-      if (receiving_status) updates.receiving_status = receiving_status;
-      if (trauma_status) updates.trauma_status = trauma_status;
-      if (icu_beds !== undefined) updates.icu_beds = icu_beds;
-
-      db.hospitals.update(hospitalId, updates);
-      io.to('control-center').emit('hospital:statusUpdated', { hospitalId, ...updates });
-      io.to(`hospital:${hospitalId}`).emit('hospital:statusUpdated', { hospitalId, ...updates });
+    socket.on('hospital:status', () => {
+      socket.emit('auth:error', { event: 'hospital:status', message: 'Hospital portal updates are excluded from Prototype 1.' });
     });
 
     socket.on('disconnect', () => {

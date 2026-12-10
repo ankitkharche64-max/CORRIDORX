@@ -1,4 +1,5 @@
 const db = require('../db');
+const repository = require('../db/repository');
 const dispatchService = require('../services/dispatchService');
 const { ambulanceProvider, isLiveFleetConnected } = require('../services/ambulanceProvider');
 
@@ -35,7 +36,10 @@ exports.getNearbyAmbulances = async (req, res) => {
 
 exports.getAmbulanceById = async (req, res) => {
   try {
-    const amb = db.ambulances.findById(req.params.id);
+    if (req.auth.ambulanceId && req.auth.ambulanceId !== req.params.id) {
+      return res.status(403).json({ success: false, message: 'Access denied: cannot view another ambulance profile.' });
+    }
+    const amb = await repository.findAmbulanceById(req.params.id);
     if (!amb) {
       return res.status(404).json({ success: false, message: 'Ambulance not found.' });
     }
@@ -47,24 +51,43 @@ exports.getAmbulanceById = async (req, res) => {
 
 exports.updateAmbulanceStatus = async (req, res) => {
   try {
-    const { status, latitude, longitude } = req.body;
-    const updates = {};
-    if (status) updates.status = status;
-    if (latitude !== undefined) updates.latitude = parseFloat(latitude);
-    if (longitude !== undefined) updates.longitude = parseFloat(longitude);
+    if (req.auth.ambulanceId !== req.params.id) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied: driver can only update their own assigned ambulance.'
+      });
+    }
 
-    const updated = db.ambulances.update(req.params.id, updates);
+    const { status, availability_state, latitude, longitude } = req.body;
+    const rawState = availability_state || status;
+    const normalizedState = rawState === 'ONLINE' ? 'AVAILABLE' : rawState;
+    if (normalizedState && !['OFFLINE', 'AVAILABLE', 'BUSY'].includes(normalizedState)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid availability_state. Must be OFFLINE, AVAILABLE, or BUSY.'
+      });
+    }
+
+    const updates = {};
+    if (normalizedState) {
+      updates.status = normalizedState;
+      updates.availability_state = normalizedState;
+    }
+    if (latitude !== undefined) {
+      updates.latitude = parseFloat(latitude);
+      updates.latest_lat = parseFloat(latitude);
+    }
+    if (longitude !== undefined) {
+      updates.longitude = parseFloat(longitude);
+      updates.latest_lng = parseFloat(longitude);
+    }
+
+    const updated = await repository.updateAmbulance(req.params.id, updates);
     if (!updated) {
       return res.status(404).json({ success: false, message: 'Ambulance not found.' });
     }
 
-    db.logAudit('AMBULANCE', req.params.id, 'STATUS_UPDATE', req.user ? req.user.id : 'DRIVER', updates);
-
-    // Realtime notification
-    const io = req.app.get('io');
-    if (io) {
-      io.to('control-center').emit('ambulance:statusUpdated', { ambulanceId: req.params.id, ...updates });
-    }
+    await repository.logAudit('AMBULANCE', req.params.id, 'AVAILABILITY_UPDATE', req.auth.role, req.auth.id, updates);
 
     return res.status(200).json({ success: true, ambulance: updated });
   } catch (err) {
