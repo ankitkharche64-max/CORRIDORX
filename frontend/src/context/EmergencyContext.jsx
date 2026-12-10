@@ -263,31 +263,20 @@ export const EmergencyProvider = ({ children }) => {
   const [availableAmbulances, setAvailableAmbulances] = useState(initialAmbulances);
   const [selectedAmbulance, setSelectedAmbulance] = useState(initialAmbulances[0]);
 
-  // 4. Routes and Waypoints
+  // 4. Routes and Waypoints (populated from Geoapify / OSRM real road geometry)
   // Stage 1 Route: Ambulance -> Pickup
-  const [pickupWaypoints, setPickupWaypoints] = useState(() => 
-    generateInterpolatedWaypoints(
-      { lat: initialAmbulances[0].lat, lng: initialAmbulances[0].lng },
-      { lat: DEMO_CONFIG.pickup.lat, lng: DEMO_CONFIG.pickup.lng }
-    )
-  );
-  const [distanceToPickupTotal, setDistanceToPickupTotal] = useState(initialAmbulances[0].distanceKm || 1.2);
-  const [etaToPickupTotal, setEtaToPickupTotal] = useState(initialAmbulances[0].etaMinutes || 4);
+  const [pickupWaypoints, setPickupWaypoints] = useState([]);
+  const [distanceToPickupTotal, setDistanceToPickupTotal] = useState(null);
+  const [etaToPickupTotal, setEtaToPickupTotal] = useState(null);
 
   // Stage 2 Route: Pickup -> Hospital
-  const [hospitalWaypoints, setHospitalWaypoints] = useState(mockEmergencyPathWaypoints);
-  const [distanceToHospitalTotal, setDistanceToHospitalTotal] = useState(2.8);
-  const [etaToHospitalTotal, setEtaToHospitalTotal] = useState(6);
+  const [hospitalWaypoints, setHospitalWaypoints] = useState([]);
+  const [distanceToHospitalTotal, setDistanceToHospitalTotal] = useState(null);
+  const [etaToHospitalTotal, setEtaToHospitalTotal] = useState(null);
 
   // Active Waypoints currently driving (switches between pickupWaypoints and hospitalWaypoints)
-  const [activeWaypoints, setActiveWaypoints] = useState(pickupWaypoints);
-  const [nodes, setNodes] = useState(() =>
-    corridorService.generateCorridorNodesFromRoute(
-      pickupWaypoints,
-      DEMO_CONFIG.pickup.shortTitle,
-      1
-    )
-  );
+  const [activeWaypoints, setActiveWaypoints] = useState([]);
+  const [nodes, setNodes] = useState([]);
   const [boards, setBoards] = useState(mockDigitalBoards);
 
   // 5. Simulation & Telemetry State
@@ -322,11 +311,15 @@ export const EmergencyProvider = ({ children }) => {
 
   const distanceToPickup = (isArrivedAtPickup || tripStage === 'HOSPITAL_STAGE')
     ? 0
-    : Math.max(0.1, +((distanceToPickupTotal * (1 - pickupProgress)).toFixed(1)));
+    : (distanceToPickupTotal === null
+        ? '--'
+        : Math.max(0.1, +((distanceToPickupTotal * (1 - pickupProgress)).toFixed(1))));
 
   const etaToPickup = (isArrivedAtPickup || tripStage === 'HOSPITAL_STAGE')
     ? 0
-    : Math.max(1, Math.round(etaToPickupTotal * (1 - pickupProgress)));
+    : (etaToPickupTotal === null
+        ? '--'
+        : Math.max(1, Math.round(etaToPickupTotal * (1 - pickupProgress))));
 
   // Distance & ETA to Hospital
   const hospitalTotalWps = hospitalWaypoints.length;
@@ -336,20 +329,24 @@ export const EmergencyProvider = ({ children }) => {
 
   const distanceToHospital = isArrivedAtHospital
     ? 0
-    : (tripStage === 'HOSPITAL_STAGE' 
-        ? Math.max(0.1, +((distanceToHospitalTotal * (1 - hospitalProgress)).toFixed(1)))
-        : distanceToHospitalTotal);
+    : (distanceToHospitalTotal === null
+        ? '--'
+        : (tripStage === 'HOSPITAL_STAGE'
+            ? Math.max(0.1, +((distanceToHospitalTotal * (1 - hospitalProgress)).toFixed(1)))
+            : distanceToHospitalTotal));
 
   const etaToHospital = isArrivedAtHospital
     ? 0
-    : (tripStage === 'HOSPITAL_STAGE'
-        ? Math.max(1, Math.round(etaToHospitalTotal * (1 - hospitalProgress)))
-        : etaToHospitalTotal);
+    : (etaToHospitalTotal === null
+        ? '--'
+        : (tripStage === 'HOSPITAL_STAGE'
+            ? Math.max(1, Math.round(etaToHospitalTotal * (1 - hospitalProgress)))
+            : etaToHospitalTotal));
 
   // Backward-compatible unified values that contextually point to current stage (Zeroed on arrival)
   const distanceRemainingKm = isArrivedAtHospital ? 0 : (tripStage === 'PICKUP_STAGE' ? distanceToPickup : distanceToHospital);
   const etaMinutes = isArrivedAtHospital ? 0 : (tripStage === 'PICKUP_STAGE' ? etaToPickup : etaToHospital);
-  const etaSeconds = isArrivedAtHospital ? 0 : etaMinutes * 60;
+  const etaSeconds = isArrivedAtHospital || typeof etaMinutes !== 'number' ? 0 : etaMinutes * 60;
 
   // Single Source of Truth Pickup Location representation
   const pickupLocation = {
@@ -385,117 +382,96 @@ export const EmergencyProvider = ({ children }) => {
   // ROUTE CALCULATIONS FOR BOTH STAGES (STRICT ZERO-DRIFT ENDPOINTS)
   // -------------------------------------------------------------
   
-  // Calculate Route 1: Ambulance -> Pickup (destination = activeTrip.pickupLocation)
+  // Calculate Route 1: Ambulance -> Pickup (real road geometry via Geoapify / OSRM)
   const calculateRouteToPickup = async (amb, pickupLoc) => {
-    if (!amb || !pickupLoc) return;
+    if (!amb || !pickupLoc) return null;
     setRouteError(null);
     const origin = { lat: amb.lat, lng: amb.lng };
     const destination = { lat: pickupLoc.lat, lng: pickupLoc.lng };
 
     try {
-      if (hasGeoapifyKey()) {
-        const routeData = await geoapifyService.computeRoute(origin, destination);
-        if (routeData && routeData.pathPoints && routeData.pathPoints.length >= 2) {
-          setDistanceToPickupTotal(routeData.distanceKm);
-          setEtaToPickupTotal(routeData.etaMinutes);
-          setPickupWaypoints(routeData.pathPoints);
-          const dynPickupNodes = corridorService.generateCorridorNodesFromRoute(
-            routeData.pathPoints, 
-            pickupLoc.shortTitle || pickupLoc.name || 'Patient Pickup', 
-            1
-          );
-          if (tripStageRef.current === 'PICKUP_STAGE') {
-            activeWaypointsRef.current = routeData.pathPoints;
-            nodesRef.current = dynPickupNodes;
-            setActiveWaypoints(routeData.pathPoints);
-            setNodes(dynPickupNodes);
-          }
-          return;
+      const routeData = await geoapifyService.computeRoadRoute(origin, destination);
+      if (routeData && routeData.pathPoints && routeData.pathPoints.length >= 2) {
+        setDistanceToPickupTotal(routeData.distanceKm);
+        setEtaToPickupTotal(routeData.etaMinutes);
+        setPickupWaypoints(routeData.pathPoints);
+        const dynPickupNodes = corridorService.generateCorridorNodesFromRoute(
+          routeData.pathPoints,
+          pickupLoc.shortTitle || pickupLoc.name || 'Patient Pickup',
+          1
+        );
+        if (tripStageRef.current === 'PICKUP_STAGE') {
+          activeWaypointsRef.current = routeData.pathPoints;
+          nodesRef.current = dynPickupNodes;
+          setActiveWaypoints(routeData.pathPoints);
+          setNodes(dynPickupNodes);
         }
+        return routeData.pathPoints;
       }
     } catch (err) {
-      console.warn('[EmergencyContext] Pickup Geoapify route error:', err);
-      setRouteError(`ROUTE CALCULATION FAILED: ${err.message || 'Ambulance to pickup route'}`);
+      console.warn('[EmergencyContext] Pickup road route error:', err);
+      setRouteError(`Route/ETA unavailable for pickup leg: ${err.message || 'Routing provider unreachable'}`);
     }
 
-    // High fidelity fallback path (endpoints strictly guaranteed)
-    const fallbackPath = generateInterpolatedWaypoints(amb, pickupLoc, 22);
-    fallbackPath[0] = { lat: amb.lat, lng: amb.lng };
-    fallbackPath[fallbackPath.length - 1] = { lat: pickupLoc.lat, lng: pickupLoc.lng };
-    setPickupWaypoints(fallbackPath);
-    setDistanceToPickupTotal(amb.distanceKm || 1.2);
-    setEtaToPickupTotal(amb.etaMinutes || 4);
-    const dynPickupNodes = corridorService.generateCorridorNodesFromRoute(
-      fallbackPath, 
-      pickupLoc.shortTitle || pickupLoc.name || 'Patient Pickup', 
-      1
-    );
+    // Do not invent straight/curved line if real road routing fails
+    setPickupWaypoints([]);
+    setDistanceToPickupTotal(null);
+    setEtaToPickupTotal(null);
     if (tripStageRef.current === 'PICKUP_STAGE') {
-      activeWaypointsRef.current = fallbackPath;
-      nodesRef.current = dynPickupNodes;
-      setActiveWaypoints(fallbackPath);
-      setNodes(dynPickupNodes);
+      activeWaypointsRef.current = [];
+      nodesRef.current = [];
+      setActiveWaypoints([]);
+      setNodes([]);
     }
+    return null;
   };
 
-  // Calculate Route 2: Pickup -> Hospital (origin = activeTrip.pickupLocation)
+  // Calculate Route 2: Pickup -> Hospital (real road geometry via Geoapify / OSRM)
   const calculateRouteToHospital = async (pickupLoc, hosp) => {
-    if (!pickupLoc?.lat || !pickupLoc?.lng || !hosp) return;
-    const hospLat = hosp.latitude || hosp.lat || 18.5020;
-    const hospLng = hosp.longitude || hosp.lng || 73.8290;
+    if (!pickupLoc?.lat || !pickupLoc?.lng || !hosp) return null;
+    const hospLat = hosp.latitude ?? hosp.lat ?? hosp.location?.lat ?? 18.5020;
+    const hospLng = hosp.longitude ?? hosp.lng ?? hosp.location?.lng ?? 73.8290;
     setRouteError(null);
 
     try {
-      if (hasGeoapifyKey()) {
-        const routeData = await geoapifyService.computeRoute(
-          { lat: pickupLoc.lat, lng: pickupLoc.lng },
-          { lat: hospLat, lng: hospLng }
-        );
+      const routeData = await geoapifyService.computeRoadRoute(
+        { lat: pickupLoc.lat, lng: pickupLoc.lng },
+        { lat: hospLat, lng: hospLng }
+      );
 
-        if (routeData && routeData.pathPoints && routeData.pathPoints.length >= 2) {
-          setDistanceToHospitalTotal(routeData.distanceKm);
-          setEtaToHospitalTotal(routeData.etaMinutes);
-          setHospitalWaypoints(routeData.pathPoints);
-          const dynHospitalNodes = corridorService.generateCorridorNodesFromRoute(
-            routeData.pathPoints, 
-            hosp.name || 'Hospital Trauma Bay', 
-            2
-          );
-          if (tripStageRef.current === 'HOSPITAL_STAGE') {
-            nodesRef.current = dynHospitalNodes;
-            activeWaypointsRef.current = routeData.pathPoints;
-            setNodes(dynHospitalNodes);
-            setActiveWaypoints(routeData.pathPoints);
-          }
-          return;
+      if (routeData && routeData.pathPoints && routeData.pathPoints.length >= 2) {
+        setDistanceToHospitalTotal(routeData.distanceKm);
+        setEtaToHospitalTotal(routeData.etaMinutes);
+        setHospitalWaypoints(routeData.pathPoints);
+        const dynHospitalNodes = corridorService.generateCorridorNodesFromRoute(
+          routeData.pathPoints,
+          hosp.name || 'Hospital Trauma Bay',
+          2
+        );
+        if (tripStageRef.current === 'HOSPITAL_STAGE') {
+          nodesRef.current = dynHospitalNodes;
+          activeWaypointsRef.current = routeData.pathPoints;
+          setNodes(dynHospitalNodes);
+          setActiveWaypoints(routeData.pathPoints);
         }
+        return routeData.pathPoints;
       }
     } catch (err) {
-      console.warn('[EmergencyContext] Hospital Geoapify route error:', err);
-      setRouteError(`ROUTE CALCULATION FAILED: ${err.message || 'Pickup to hospital route'}`);
+      console.warn('[EmergencyContext] Hospital road route error:', err);
+      setRouteError(`Route/ETA unavailable for hospital leg: ${err.message || 'Routing provider unreachable'}`);
     }
 
-    const fallbackHospPath = generateInterpolatedWaypoints(
-      { lat: pickupLoc.lat, lng: pickupLoc.lng },
-      { lat: hospLat, lng: hospLng },
-      25
-    );
-    fallbackHospPath[0] = { lat: pickupLoc.lat, lng: pickupLoc.lng };
-    fallbackHospPath[fallbackHospPath.length - 1] = { lat: hospLat, lng: hospLng };
-    setHospitalWaypoints(fallbackHospPath);
-    setDistanceToHospitalTotal(hosp.distanceKm || 2.8);
-    setEtaToHospitalTotal(hosp.etaMinutes || 6);
-    const dynHospitalNodes = corridorService.generateCorridorNodesFromRoute(
-      fallbackHospPath, 
-      hosp.name || 'Hospital Trauma Bay', 
-      2
-    );
+    // Do not invent straight/curved line if real road routing fails
+    setHospitalWaypoints([]);
+    setDistanceToHospitalTotal(null);
+    setEtaToHospitalTotal(null);
     if (tripStageRef.current === 'HOSPITAL_STAGE') {
-      nodesRef.current = dynHospitalNodes;
-      activeWaypointsRef.current = fallbackHospPath;
-      setNodes(dynHospitalNodes);
-      setActiveWaypoints(fallbackHospPath);
+      nodesRef.current = [];
+      activeWaypointsRef.current = [];
+      setNodes([]);
+      setActiveWaypoints([]);
     }
+    return null;
   };
 
   // Hospital search helper (clearing stale hospitals immediately)
@@ -774,57 +750,69 @@ export const EmergencyProvider = ({ children }) => {
   // STAGE TRANSITIONS & JOURNEY CONTROLS
   // -------------------------------------------------------------
 
-  // STAGE 1 START: Dispatch ambulance to pickup location (CORRIDOR ACTIVATES IMMEDIATELY FOR AMBULANCE)
-  const startPickupJourney = () => {
+  // STAGE 1 START: Dispatch ambulance to pickup location
+  const startPickupJourney = async () => {
     tripStageRef.current = 'PICKUP_STAGE';
-    activeWaypointsRef.current = pickupWaypoints;
     setTripStage('PICKUP_STAGE');
+    let routeWps = pickupWaypoints;
+    if (!routeWps || routeWps.length < 2) {
+      routeWps = await calculateRouteToPickup(selectedAmbulance, pickup);
+    }
+    if (!routeWps || routeWps.length < 2) return;
+
+    activeWaypointsRef.current = routeWps;
     setTripStatus('EN_ROUTE_TO_PICKUP');
-    setCorridorStatus('ACTIVE'); // Active corridor created for the ambulance immediately!
-    setActiveWaypoints(pickupWaypoints);
+    setCorridorStatus('ACTIVE');
+    setActiveWaypoints(routeWps);
     setSimulationIndex(0);
     setCurrentSpeedKmh(45);
     setIsSimulating(true);
     // Initialize corridor junction evaluation for pickup route
     const dynPickupNodes = corridorService.generateCorridorNodesFromRoute(
-      pickupWaypoints,
+      routeWps,
       pickup.shortTitle || pickup.name || 'Patient Pickup',
       1
     );
     nodesRef.current = dynPickupNodes;
     setNodes(dynPickupNodes);
-    updateCorridorStateForPosition(0, false, dynPickupNodes, pickupWaypoints, 'PICKUP_STAGE');
+    updateCorridorStateForPosition(0, false, dynPickupNodes, routeWps, 'PICKUP_STAGE');
   };
 
   const startEmergencyJourney = startPickupJourney;
 
-  // STAGE 1 -> STAGE 2 TRANSITION: Patient Picked Up (CORRIDOR CONTINUES, DESTINATION BECOMES HOSPITAL)
+  // STAGE 1 -> STAGE 2 TRANSITION: Patient Picked Up
   const handlePatientPickedUp = () => {
     setTripStatus('PATIENT_ONBOARD');
-    setCorridorStatus('ACTIVE'); // Corridor does NOT reset
+    setCorridorStatus('ACTIVE');
     setCurrentSpeedKmh(0);
   };
 
-  // STAGE 2 START: Ambulance travels to hospital + Corridor continues along hospital route
-  const startHospitalJourney = () => {
+  // STAGE 2 START: Ambulance travels to hospital along hospital route
+  const startHospitalJourney = async () => {
     tripStageRef.current = 'HOSPITAL_STAGE';
-    activeWaypointsRef.current = hospitalWaypoints;
     setTripStage('HOSPITAL_STAGE');
+    let routeWps = hospitalWaypoints;
+    if (!routeWps || routeWps.length < 2) {
+      routeWps = await calculateRouteToHospital(pickup, selectedHospital);
+    }
+    if (!routeWps || routeWps.length < 2) return;
+
+    activeWaypointsRef.current = routeWps;
     setTripStatus('EN_ROUTE_TO_HOSPITAL');
     setCorridorStatus('ACTIVE');
-    setActiveWaypoints(hospitalWaypoints);
+    setActiveWaypoints(routeWps);
     setSimulationIndex(0);
     setCurrentSpeedKmh(50);
     setIsSimulating(true);
     // Generate Phase 2 hospital route junctions (J-05..J-08)
     const dynHospitalNodes = corridorService.generateCorridorNodesFromRoute(
-      hospitalWaypoints,
+      routeWps,
       selectedHospital?.name || 'Hospital Trauma Bay',
       2
     );
     nodesRef.current = dynHospitalNodes;
     setNodes(dynHospitalNodes);
-    updateCorridorStateForPosition(0, false, dynHospitalNodes, hospitalWaypoints, 'HOSPITAL_STAGE');
+    updateCorridorStateForPosition(0, false, dynHospitalNodes, routeWps, 'HOSPITAL_STAGE');
   };
 
   // Simulation Controls
@@ -900,18 +888,20 @@ export const EmergencyProvider = ({ children }) => {
 
   const handleArrival = () => {
     if (tripStage === 'PICKUP_STAGE') {
+      const lastIdx = Math.max(0, pickupWaypoints.length - 1);
       setTripStatus('ARRIVED_AT_PICKUP');
       setIsSimulating(false);
       setCurrentSpeedKmh(0);
-      setSimulationIndex(pickupWaypoints.length - 1);
-      updateCorridorStateForPosition(pickupWaypoints.length - 1, true, null, pickupWaypoints, 'PICKUP_STAGE');
+      setSimulationIndex(lastIdx);
+      updateCorridorStateForPosition(lastIdx, true, null, pickupWaypoints, 'PICKUP_STAGE');
     } else {
+      const lastIdx = Math.max(0, hospitalWaypoints.length - 1);
       setTripStatus('ARRIVED_AT_HOSPITAL');
       setCorridorStatus('RELEASED');
       setIsSimulating(false);
       setCurrentSpeedKmh(0);
-      setSimulationIndex(hospitalWaypoints.length - 1);
-      updateCorridorStateForPosition(hospitalWaypoints.length - 1, true, null, hospitalWaypoints, 'HOSPITAL_STAGE');
+      setSimulationIndex(lastIdx);
+      updateCorridorStateForPosition(lastIdx, true, null, hospitalWaypoints, 'HOSPITAL_STAGE');
     }
   };
 
@@ -919,6 +909,7 @@ export const EmergencyProvider = ({ children }) => {
   const resetDemo = () => {
     setIsSimulating(false);
     clearInterval(simulationTimerRef.current);
+    tripStageRef.current = 'PICKUP_STAGE';
     setTripStage('PICKUP_STAGE');
     setTripStatus('AVAILABLE');
     setCorridorStatus('STANDBY');
@@ -942,27 +933,9 @@ export const EmergencyProvider = ({ children }) => {
     setSelectedHospital(mockHospitals[0]);
     setNearbyHospitals(mockHospitals);
 
-    const defaultPickupWps = generateInterpolatedWaypoints(
-      { lat: defaultAmbs[0].lat, lng: defaultAmbs[0].lng },
-      { lat: defaultPickup.lat, lng: defaultPickup.lng }
-    );
-    setPickupWaypoints(defaultPickupWps);
-    setActiveWaypoints(defaultPickupWps);
-    setDistanceToPickupTotal(1.2);
-    setEtaToPickupTotal(4);
-
-    setHospitalWaypoints(mockEmergencyPathWaypoints);
-    setDistanceToHospitalTotal(2.8);
-    setEtaToHospitalTotal(6);
-
-    const defaultPickupNodes = corridorService.generateCorridorNodesFromRoute(
-      defaultPickupWps,
-      defaultPickup.shortTitle,
-      1
-    );
-    nodesRef.current = defaultPickupNodes;
-    setNodes(defaultPickupNodes);
     setBoards(mockDigitalBoards);
+    calculateRouteToPickup(defaultAmbs[0], defaultPickup);
+    calculateRouteToHospital(defaultPickup, mockHospitals[0]);
   };
 
   // Initial calculation

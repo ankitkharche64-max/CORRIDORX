@@ -1,8 +1,8 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { useEmergency } from '../context/EmergencyContext';
-import { getMapLibreStyleUrl } from '../services/geoapifyService';
+import { configureMapLibreWorker, getMapLibreStyleUrl, getOsmFallbackStyle } from '../services/geoapifyService';
 import { DEMO_CONFIG } from '../data/demoConfig';
 
 export const MapContainer = ({ height = "100%", interactive = true, showHospitalMarkers = true, theme = "light" }) => {
@@ -24,16 +24,20 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
     tripStage,
     tripStatus,
     corridorStatus,
-    activeWaypoints
+    activeWaypoints,
+    routeError
   } = useEmergency();
 
+  const [mapError, setMapError] = useState(null);
   const mapContainerRef = useRef(null);
   const mapRef = useRef(null);
+  const fallbackAppliedRef = useRef(false);
 
   // Marker references for efficient positional updates without re-renders
   const ambulanceMarkerRef = useRef(null);
   const pickupMarkerRef = useRef(null);
   const hospitalMarkerRef = useRef(null);
+  const nearbyHospitalMarkersRef = useRef([]);
   const availableMarkersRef = useRef([]);
   const nodeMarkersRef = useRef([]);
   const latestWaypointsRef = useRef(activeWaypoints);
@@ -49,17 +53,96 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
   };
 
   const hospitalPoint = {
-    lat: selectedHospital?.latitude || selectedHospital?.lat || 18.5020,
-    lng: selectedHospital?.longitude || selectedHospital?.lng || 73.8290
+    lat: selectedHospital?.latitude ?? selectedHospital?.lat ?? selectedHospital?.location?.lat ?? 18.5020,
+    lng: selectedHospital?.longitude ?? selectedHospital?.lng ?? selectedHospital?.location?.lng ?? 73.8290
   };
 
   const isPickupStage = tripStage === 'PICKUP_STAGE';
+
+  // Helper to ensure route GeoJSON sources & layers exist (survives style fallbacks)
+  const ensureRouteLayers = (map) => {
+    if (!map || !map.isStyleLoaded()) return false;
+    if (!map.getSource('route-full')) {
+      map.addSource('route-full', {
+        type: 'geojson',
+        data: { type: 'Feature', geometry: { type: 'LineString', coordinates: [] } }
+      });
+    }
+    if (!map.getSource('route-completed')) {
+      map.addSource('route-completed', {
+        type: 'geojson',
+        data: { type: 'Feature', geometry: { type: 'LineString', coordinates: [] } }
+      });
+    }
+    if (!map.getSource('route-remaining')) {
+      map.addSource('route-remaining', {
+        type: 'geojson',
+        data: { type: 'Feature', geometry: { type: 'LineString', coordinates: [] } }
+      });
+    }
+    if (!map.getLayer('route-full-layer')) {
+      map.addLayer({
+        id: 'route-full-layer',
+        type: 'line',
+        source: 'route-full',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#1e3a8a', 'line-width': 9, 'line-opacity': 0.8 }
+      });
+    }
+    if (!map.getLayer('route-completed-layer')) {
+      map.addLayer({
+        id: 'route-completed-layer',
+        type: 'line',
+        source: 'route-completed',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#059669', 'line-width': 6, 'line-opacity': 0.95 }
+      });
+    }
+    if (!map.getLayer('route-remaining-layer')) {
+      map.addLayer({
+        id: 'route-remaining-layer',
+        type: 'line',
+        source: 'route-remaining',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#2563eb', 'line-width': 6, 'line-opacity': 0.95 }
+      });
+    }
+    return true;
+  };
+
+  const syncRouteGeoJson = (map, waypoints, simIdx) => {
+    if (!map || !ensureRouteLayers(map)) return;
+    const valid = (waypoints || []).filter(p => Number.isFinite(p?.lng) && Number.isFinite(p?.lat));
+    const fullCoords = valid.map(p => [p.lng, p.lat]);
+    const completedCoords = fullCoords.length >= 2
+      ? fullCoords.slice(0, Math.min((simIdx || 0) + 1, fullCoords.length))
+      : [];
+    const remainingCoords = fullCoords.length >= 2
+      ? fullCoords.slice(simIdx || 0)
+      : [];
+
+    map.getSource('route-full')?.setData({
+      type: 'Feature',
+      geometry: { type: 'LineString', coordinates: fullCoords }
+    });
+    map.getSource('route-completed')?.setData({
+      type: 'Feature',
+      geometry: { type: 'LineString', coordinates: completedCoords }
+    });
+    map.getSource('route-remaining')?.setData({
+      type: 'Feature',
+      geometry: { type: 'LineString', coordinates: remainingCoords }
+    });
+  };
 
   // -------------------------------------------------------------
   // 1. INITIALIZE MAPLIBRE GL JS
   // -------------------------------------------------------------
   useEffect(() => {
     if (!mapContainerRef.current) return;
+    setMapError(null);
+    fallbackAppliedRef.current = false;
+    configureMapLibreWorker();
 
     const styleUrl = getMapLibreStyleUrl();
 
@@ -78,112 +161,45 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
       map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: '© Geoapify | © OpenStreetMap contributors | MapLibre' }), 'bottom-right');
     }
 
-    map.on('load', () => {
-      // Add GeoJSON sources for Route Lines
-      map.addSource('route-full', {
-        type: 'geojson',
-        data: {
-          type: 'Feature',
-          geometry: {
-            type: 'LineString',
-            coordinates: []
-          }
-        }
-      });
-
-      map.addSource('route-completed', {
-        type: 'geojson',
-        data: {
-          type: 'Feature',
-          geometry: {
-            type: 'LineString',
-            coordinates: []
-          }
-        }
-      });
-
-      map.addSource('route-remaining', {
-        type: 'geojson',
-        data: {
-          type: 'Feature',
-          geometry: {
-            type: 'LineString',
-            coordinates: []
-          }
-        }
-      });
-
-      // Layer: Background road border/glow
-      map.addLayer({
-        id: 'route-full-layer',
-        type: 'line',
-        source: 'route-full',
-        layout: {
-          'line-join': 'round',
-          'line-cap': 'round'
-        },
-        paint: {
-          'line-color': '#1e3a8a',
-          'line-width': 9,
-          'line-opacity': 0.8
-        }
-      });
-
-      // Layer: Completed Path (Solid Vivid Emerald Wave)
-      map.addLayer({
-        id: 'route-completed-layer',
-        type: 'line',
-        source: 'route-completed',
-        layout: {
-          'line-join': 'round',
-          'line-cap': 'round'
-        },
-        paint: {
-          'line-color': '#059669',
-          'line-width': 6,
-          'line-opacity': 0.95
-        }
-      });
-
-      // Layer: Remaining Active Path (Vivid Blue / Red Priority Navigation Path)
-      map.addLayer({
-        id: 'route-remaining-layer',
-        type: 'line',
-        source: 'route-remaining',
-        layout: {
-          'line-join': 'round',
-          'line-cap': 'round'
-        },
-        paint: {
-          'line-color': '#2563eb',
-          'line-width': 6,
-          'line-opacity': 0.95
-        }
-      });
-      // Populate route immediately if available on initial load
+    const handleStyleLoad = () => {
       if (!mapRef.current) return;
-      const initWps = latestWaypointsRef.current || [];
-      const initIdx = latestSimIndexRef.current || 0;
-      if (initWps.length >= 2) {
-        const full = initWps.map(p => [p.lng, p.lat]);
-        map.getSource('route-full')?.setData({
-          type: 'Feature',
-          geometry: { type: 'LineString', coordinates: full }
-        });
-        map.getSource('route-completed')?.setData({
-          type: 'Feature',
-          geometry: { type: 'LineString', coordinates: full.slice(0, Math.min(initIdx + 1, full.length)) }
-        });
-        map.getSource('route-remaining')?.setData({
-          type: 'Feature',
-          geometry: { type: 'LineString', coordinates: full.slice(initIdx) }
-        });
+      setMapError(null);
+      syncRouteGeoJson(map, latestWaypointsRef.current, latestSimIndexRef.current);
+    };
+
+    map.on('style.load', handleStyleLoad);
+    map.on('load', handleStyleLoad);
+
+    map.on('error', (evt) => {
+      const msg = evt?.error?.message || '';
+      console.warn('[MapContainer] MapLibre error:', msg || evt);
+      if (!fallbackAppliedRef.current && (msg.includes('style') || msg.includes('Failed to fetch') || msg.includes('401') || msg.includes('403') || evt?.sourceId === undefined)) {
+        fallbackAppliedRef.current = true;
+        try {
+          map.setStyle(getOsmFallbackStyle());
+          return;
+        } catch (fallbackErr) {
+          console.error('[MapContainer] OSM fallback style failed:', fallbackErr);
+        }
+      }
+      if (msg.includes('Worker') || fallbackAppliedRef.current) {
+        setMapError('Map tiles could not be loaded. Check internet connection or map provider key configuration.');
       }
     });
 
     mapRef.current = map;
 
+    // Ensure canvas resizes cleanly across mobile & laptop layout changes
+    let resizeObserver = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        if (mapRef.current) mapRef.current.resize();
+      });
+      resizeObserver.observe(mapContainerRef.current);
+    }
+
     return () => {
+      if (resizeObserver) resizeObserver.disconnect();
       if (pickupMarkerRef.current) {
         pickupMarkerRef.current.remove();
         pickupMarkerRef.current = null;
@@ -196,6 +212,8 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
         hospitalMarkerRef.current.remove();
         hospitalMarkerRef.current = null;
       }
+      nearbyHospitalMarkersRef.current.forEach(m => m.remove());
+      nearbyHospitalMarkersRef.current = [];
       availableMarkersRef.current.forEach(m => m.remove());
       availableMarkersRef.current = [];
       nodeMarkersRef.current.forEach(m => m.remove());
@@ -253,33 +271,8 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
   // -------------------------------------------------------------
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
-
-    const waypoints = activeWaypoints || [];
-    const fullCoords = waypoints.map(p => [p.lng, p.lat]);
-    const completedCoords = fullCoords.slice(0, Math.min(simulationIndex + 1, fullCoords.length));
-    const remainingCoords = fullCoords.slice(simulationIndex);
-
-    if (map.getSource('route-full')) {
-      map.getSource('route-full').setData({
-        type: 'Feature',
-        geometry: { type: 'LineString', coordinates: fullCoords }
-      });
-    }
-
-    if (map.getSource('route-completed')) {
-      map.getSource('route-completed').setData({
-        type: 'Feature',
-        geometry: { type: 'LineString', coordinates: completedCoords }
-      });
-    }
-
-    if (map.getSource('route-remaining')) {
-      map.getSource('route-remaining').setData({
-        type: 'Feature',
-        geometry: { type: 'LineString', coordinates: remainingCoords }
-      });
-    }
+    if (!map) return;
+    syncRouteGeoJson(map, activeWaypoints, simulationIndex);
   }, [activeWaypoints, simulationIndex]);
 
   // -------------------------------------------------------------
@@ -411,6 +404,60 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
   }, [hospitalPoint.lat, hospitalPoint.lng]);
 
   // -------------------------------------------------------------
+  // 6B. NEARBY HOSPITAL MARKERS (ALL VERIFIED HOSPITALS)
+  // -------------------------------------------------------------
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    nearbyHospitalMarkersRef.current.forEach(m => m.remove());
+    nearbyHospitalMarkersRef.current = [];
+
+    if (showHospitalMarkers && Array.isArray(nearbyHospitals) && nearbyHospitals.length > 0) {
+      nearbyHospitals
+        .filter(h => h?.id !== selectedHospital?.id)
+        .forEach(h => {
+          const hLat = h?.latitude ?? h?.lat ?? h?.location?.lat;
+          const hLng = h?.longitude ?? h?.lng ?? h?.location?.lng;
+          if (!Number.isFinite(hLat) || !Number.isFinite(hLng)) return;
+
+          const el = document.createElement('div');
+          el.className = `cx-nearby-hosp-${h.id || 'item'}`;
+          el.style.zIndex = '35';
+          el.style.cursor = 'pointer';
+          el.innerHTML = `
+            <div style="display: flex; flex-direction: column; align-items: center; transform: translate(-50%, -50%); cursor: pointer; pointer-events: auto;">
+              <div style="width: 26px; height: 26px; border-radius: 8px; background: #0f766e; border: 2px solid #ffffff; display: flex; align-items: center; justify-content: center; color: white; font-size: 13px; box-shadow: 0 2px 8px rgba(15, 118, 110, 0.55);">
+                🏥
+              </div>
+              <div style="margin-top: 2px; background: #0f172a; color: #99f6e4; border: 1px solid #0d9488; padding: 1px 5px; border-radius: 4px; font-size: 8.5px; font-weight: 700; white-space: nowrap; max-width: 120px; overflow: hidden; text-overflow: ellipsis;">
+                ${h.shortTitle || h.name || 'Hospital'}
+              </div>
+            </div>
+          `;
+
+          const popup = new maplibregl.Popup({ offset: [0, -16], closeButton: false }).setHTML(`
+            <div style="padding: 4px; font-family: sans-serif;">
+              <strong style="color: #0f766e; font-size: 11px;">🏥 ${h.name || 'Hospital'}</strong>
+              <p style="margin: 2px 0 0 0; color: #334155; font-size: 10px;">${h.address || ''}</p>
+            </div>
+          `);
+
+          const m = new maplibregl.Marker({ element: el })
+            .setLngLat([hLng, hLat])
+            .setPopup(popup)
+            .addTo(map);
+          nearbyHospitalMarkersRef.current.push(m);
+        });
+    }
+
+    return () => {
+      nearbyHospitalMarkersRef.current.forEach(m => m.remove());
+      nearbyHospitalMarkersRef.current = [];
+    };
+  }, [showHospitalMarkers, nearbyHospitals, selectedHospital?.id]);
+
+  // -------------------------------------------------------------
   // 7. AVAILABLE AMBULANCE MARKERS (STAGE 1 ONLY)
   // -------------------------------------------------------------
   useEffect(() => {
@@ -514,7 +561,10 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
   const isArrived = tripStatus === 'ARRIVED_AT_HOSPITAL' || tripStatus === 'COMPLETED';
 
   return (
-    <div style={{ height }} className="w-full relative overflow-hidden rounded-3xl border border-slate-200/80 shadow-xl bg-slate-50 flex flex-col">
+    <div
+      style={{ height, minHeight: height === '100%' ? '380px' : undefined }}
+      className="w-full relative overflow-hidden rounded-3xl border border-slate-200/80 shadow-xl bg-slate-50 flex flex-col"
+    >
       
       {/* Clean Consumer Navigation Telemetry Header */}
       <div className="bg-white/95 backdrop-blur-md px-4 py-2.5 border-b border-slate-200 flex items-center justify-between z-10 text-xs shadow-sm">
@@ -551,7 +601,14 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
       </div>
 
       {/* Main MapLibre GL Canvas */}
-      <div ref={mapContainerRef} className="flex-1 w-full h-full relative" />
+      <div ref={mapContainerRef} className="flex-1 w-full h-full relative" style={{ minHeight: '340px' }} />
+
+      {/* Explicit Map / Routing Error Banner (never silently fabricate) */}
+      {(mapError || routeError) && (
+        <div className="absolute bottom-3 left-3 right-3 z-[450] bg-red-950/90 text-red-100 border border-red-500/60 px-3 py-2 rounded-xl text-xs font-medium shadow-lg">
+          {mapError || routeError}
+        </div>
+      )}
 
       {/* Floating Corridor Status Key: Displayed during both Phase 1 & Phase 2 active ambulance emergency transit */}
       {corridorStatus === 'ACTIVE' && !isArrived && (

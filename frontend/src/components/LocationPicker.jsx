@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { geoapifyService, getMapLibreStyleUrl, hasGeoapifyKey } from '../services/geoapifyService';
+import { configureMapLibreWorker, geoapifyService, getMapLibreStyleUrl, getOsmFallbackStyle, hasGeoapifyKey } from '../services/geoapifyService';
 
 export const LocationPicker = ({
   initialLocation,
@@ -38,6 +38,8 @@ export const LocationPicker = ({
   // Initialize MapLibre GL
   useEffect(() => {
     if (!mapContainerRef.current) return;
+    configureMapLibreWorker();
+    let fallbackApplied = false;
 
     const initialLat = selectedLocation?.lat || selectedLocation?.latitude || 18.5074;
     const initialLng = selectedLocation?.lng || selectedLocation?.longitude || 73.8065;
@@ -48,6 +50,18 @@ export const LocationPicker = ({
       center: [initialLng, initialLat],
       zoom: 14,
       attributionControl: true
+    });
+
+    map.on('error', (evt) => {
+      const msg = evt?.error?.message || '';
+      if (!fallbackApplied && (msg.includes('style') || msg.includes('Failed to fetch') || msg.includes('401') || msg.includes('403') || evt?.sourceId === undefined)) {
+        fallbackApplied = true;
+        try {
+          map.setStyle(getOsmFallbackStyle());
+        } catch (err) {
+          console.warn('LocationPicker fallback style failed:', err);
+        }
+      }
     });
 
     mapInstanceRef.current = map;
@@ -104,6 +118,7 @@ export const LocationPicker = ({
     });
 
     return () => {
+      marker.remove();
       map.remove();
     };
   }, []);

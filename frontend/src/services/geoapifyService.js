@@ -1,9 +1,22 @@
 /**
- * Geoapify Service
- * Handles map style configuration, location autocomplete/geocoding,
- * hospital places search, and driving route calculation.
+ * Geoapify & MapLibre Configuration Service
+ * Handles MapLibre GL worker setup, map style configuration with OpenStreetMap
+ * fallback, location autocomplete/geocoding, hospital places search, and real
+ * road driving route calculation (Geoapify -> OSRM).
  * Never hardcodes API keys; reads from VITE_GEOAPIFY_API_KEY.
  */
+
+import * as maplibregl from 'maplibre-gl';
+import maplibreWorkerUrl from '../utils/maplibreWorker.js?worker&url';
+
+let workerConfigured = false;
+export const configureMapLibreWorker = () => {
+  if (workerConfigured) return;
+  if (typeof maplibregl.setWorkerUrl === 'function' && maplibreWorkerUrl) {
+    maplibregl.setWorkerUrl(maplibreWorkerUrl);
+  }
+  workerConfigured = true;
+};
 
 // In-memory cache for API quota efficiency
 const autocompleteCache = new Map();
@@ -32,6 +45,33 @@ export const getMapLibreStyleUrl = () => {
   // Standard vector high-contrast light navigation style (Carto Voyager)
   return 'https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json';
 };
+
+/**
+ * OpenStreetMap-compatible raster MapLibre style fallback when vector style
+ * URLs (Geoapify / Carto) fail or are restricted.
+ */
+export const getOsmFallbackStyle = () => ({
+  version: 8,
+  name: 'OSM Standard Fallback',
+  sources: {
+    'osm-raster': {
+      type: 'raster',
+      tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+      tileSize: 256,
+      maxzoom: 19,
+      attribution: '© OpenStreetMap contributors'
+    }
+  },
+  layers: [
+    {
+      id: 'osm-raster-layer',
+      type: 'raster',
+      source: 'osm-raster',
+      minzoom: 0,
+      maxzoom: 20
+    }
+  ]
+});
 
 export class GeoapifyError extends Error {
   constructor(type, message, originalError = null) {
@@ -296,6 +336,89 @@ export const geoapifyService = {
       if (err instanceof GeoapifyError) throw err;
       console.error('[Geoapify] Routing calculation error:', err);
       throw new GeoapifyError('ROUTE_CALCULATION_FAILED', 'Failed to calculate driving route on Geoapify', err);
+    }
+  },
+
+  /**
+   * Compute driving route using Geoapify (when configured) or public OSRM
+   * real road routing as fallback. Never invents straight/curved lines.
+   */
+  async computeRoadRoute(origin, destination) {
+    const oLat = origin?.lat ?? origin?.latitude;
+    const oLng = origin?.lng ?? origin?.longitude;
+    const dLat = destination?.lat ?? destination?.latitude;
+    const dLng = destination?.lng ?? destination?.longitude;
+
+    if (!Number.isFinite(oLat) || !Number.isFinite(oLng) || !Number.isFinite(dLat) || !Number.isFinite(dLng)) {
+      throw new GeoapifyError('ROUTE_CALCULATION_FAILED', 'Valid origin and destination coordinates are required');
+    }
+
+    const cacheKey = `road:${oLat.toFixed(4)},${oLng.toFixed(4)}->${dLat.toFixed(4)},${dLng.toFixed(4)}`;
+    if (routesCache.has(cacheKey)) {
+      return routesCache.get(cacheKey);
+    }
+
+    if (hasGeoapifyKey()) {
+      try {
+        const geoResult = await this.computeRoute({ lat: oLat, lng: oLng }, { lat: dLat, lng: dLng });
+        if (geoResult?.pathPoints?.length >= 2) {
+          routesCache.set(cacheKey, geoResult);
+          return geoResult;
+        }
+      } catch (err) {
+        console.warn('[Routing] Geoapify route unavailable, falling back to OSRM:', err.message);
+      }
+    }
+
+    try {
+      const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${oLng},${oLat};${dLng},${dLat}?overview=full&geometries=geojson`;
+      const res = await fetch(osrmUrl);
+      if (!res.ok) {
+        throw new Error(`OSRM returned HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      const firstRoute = data.routes?.[0];
+      const rawCoords = firstRoute?.geometry?.coordinates || [];
+
+      if (!firstRoute || rawCoords.length < 2) {
+        throw new GeoapifyError('ROUTE_CALCULATION_FAILED', 'No road route returned by OSRM');
+      }
+
+      const distMeters = Math.round(firstRoute.distance || 0);
+      const distKm = +(distMeters / 1000).toFixed(1);
+      const durationSeconds = Math.max(30, Math.round(firstRoute.duration || 0));
+      const etaMin = Math.max(1, Math.round(durationSeconds / 60));
+
+      const pathPoints = rawCoords.map(coord => ({
+        lat: +(coord[1]).toFixed(6),
+        lng: +(coord[0]).toFixed(6)
+      }));
+      pathPoints[0] = { lat: oLat, lng: oLng };
+      pathPoints[pathPoints.length - 1] = { lat: dLat, lng: dLng };
+
+      const routeResult = {
+        success: true,
+        source: 'OSRM_PUBLIC_ROUTING',
+        distanceKm: distKm,
+        etaMinutes: etaMin,
+        durationSeconds,
+        pathPoints,
+        geoJson: {
+          type: 'Feature',
+          properties: { distanceKm: distKm, etaMinutes: etaMin },
+          geometry: {
+            type: 'LineString',
+            coordinates: pathPoints.map(p => [p.lng, p.lat])
+          }
+        }
+      };
+
+      routesCache.set(cacheKey, routeResult);
+      return routeResult;
+    } catch (err) {
+      if (err instanceof GeoapifyError) throw err;
+      console.error('[Routing] OSRM routing error:', err);
+      throw new GeoapifyError('ROUTE_CALCULATION_FAILED', 'Road routing unavailable (Geoapify/OSRM unreachable)', err);
     }
   }
 };

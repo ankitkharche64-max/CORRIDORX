@@ -7,6 +7,9 @@ export default defineConfig({
   optimizeDeps: {
     exclude: ['maplibre-gl']
   },
+  worker: {
+    format: 'es'
+  },
   server: {
     port: 5173,
     host: true
