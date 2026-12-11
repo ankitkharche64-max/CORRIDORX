@@ -13,7 +13,9 @@ const V2IDashboardPage = () => {
   const deviceId = routeDeviceId || authActor?.deviceId || 'V2I-DEV-01';
 
   const [intersection, setIntersection] = useState(null);
+  const [allIntersections, setAllIntersections] = useState([]);
   const [alerts, setAlerts] = useState([]);
+  const [corridorJunctions, setCorridorJunctions] = useState([]);
   const [fetchError, setFetchError] = useState('');
   const [loading, setLoading] = useState(true);
   const [connState, setConnState] = useState(() => socketService.getConnectionState());
@@ -39,7 +41,9 @@ const V2IDashboardPage = () => {
         }
         if (active) {
           setIntersection(data.intersection);
+          setAllIntersections(data.allIntersections || []);
           setAlerts(data.alerts || []);
+          setCorridorJunctions(data.corridorJunctions || []);
         }
       } catch (err) {
         if (active) setFetchError(err.message);
@@ -53,9 +57,74 @@ const V2IDashboardPage = () => {
     };
   }, [authToken, deviceId]);
 
+  useEffect(() => {
+    if (!authToken) return;
+    socketService.joinV2I(deviceId);
+
+    const offAlert = socketService.onV2IAlert((incoming) => {
+      if (!incoming || (incoming.target_device_id && incoming.target_device_id !== deviceId)) return;
+      setAlerts((prev) => {
+        const filtered = prev.filter((a) => a.id !== incoming.id);
+        return [{ ...incoming, state: 'ACTIVE' }, ...filtered];
+      });
+    });
+
+    const offCleared = socketService.onV2ICleared((cleared) => {
+      if (!cleared || (cleared.deviceId && cleared.deviceId !== deviceId)) return;
+      setAlerts((prev) => {
+        const exists = prev.some((a) => a.id === cleared.id || (a.trip_id === cleared.tripId && a.state === 'ACTIVE'));
+        if (!exists) {
+          return [
+            {
+              id: cleared.id || `CLEARED-${Date.now()}`,
+              trip_id: cleared.tripId,
+              ambulance_id: cleared.ambulance_id || cleared.ambulanceId,
+              approach_direction: cleared.approach_direction || 'Cleared passage',
+              state: cleared.state || 'PASSED'
+            },
+            ...prev
+          ];
+        }
+        return prev.map((a) =>
+          a.id === cleared.id || (a.trip_id === cleared.tripId && a.state === 'ACTIVE')
+            ? { ...a, state: cleared.state || 'PASSED', cleared_at: cleared.clearedAt }
+            : a
+        );
+      });
+    });
+
+    const offJunctions = socketService.onV2IJunctionAlerts((payload) => {
+      if (!payload) return;
+      if (payload.cleared) {
+        setCorridorJunctions([]);
+        return;
+      }
+      const list = Array.isArray(payload.junctions) ? payload.junctions : [];
+      setCorridorJunctions(
+        list.map((j) => ({
+          ...j,
+          tripId: payload.tripId,
+          ambulance_id: payload.ambulance_id,
+          heading: payload.heading,
+          speedKmh: payload.speedKmh
+        }))
+      );
+    });
+
+    return () => {
+      offAlert();
+      offCleared();
+      offJunctions();
+    };
+  }, [authToken, deviceId]);
+
   const activeAlerts = alerts.filter((a) => a.state === 'ACTIVE');
+  const activeCorridorJunctions = corridorJunctions.filter(
+    (j) => (j.status === 'ACTIVE' || j.status === 'PREPARING') && !activeAlerts.some((a) => a.intersection_id && a.intersection_id === j.linkedIntersectionId)
+  );
+  const passedCorridorJunctions = corridorJunctions.filter((j) => j.status === 'PASSED');
   const recentAlerts = alerts.filter((a) => a.state !== 'ACTIVE');
-  const hasActiveAlert = activeAlerts.length > 0;
+  const hasActiveAlert = activeAlerts.length > 0 || activeCorridorJunctions.length > 0;
   const intersectionName =
     intersection?.name || authActor?.intersectionName || `Intersection ${deviceId}`;
 
@@ -142,6 +211,9 @@ const V2IDashboardPage = () => {
                       key={alert.id}
                       className="max-w-2xl mx-auto p-6 rounded-2xl bg-slate-950/90 border border-amber-400/50 space-y-3"
                     >
+                      <div className="text-xs font-mono uppercase tracking-widest text-amber-400">
+                        AT {intersectionName}
+                      </div>
                       <div className="text-2xl sm:text-4xl font-black tracking-tight text-amber-300">
                         AMBULANCE {alert.ambulance_id}
                       </div>
@@ -159,7 +231,38 @@ const V2IDashboardPage = () => {
                         )}
                       </div>
                       <p className="text-xs sm:text-sm text-slate-300">
-                        Advisory Alert Only — Emergency vehicle approaching within 200m corridor.
+                        Advisory Alert Only — Emergency vehicle approaching junction within corridor.
+                      </p>
+                    </div>
+                  ))}
+
+                  {activeCorridorJunctions.map((j) => (
+                    <div
+                      key={j.node_key || j.id}
+                      className="max-w-2xl mx-auto p-6 rounded-2xl bg-slate-950/90 border border-amber-400/60 space-y-3"
+                    >
+                      <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-300 text-xs font-mono font-bold uppercase tracking-wider">
+                        AT JUNCTION {j.id} • {j.name} • {j.status}
+                      </div>
+                      <div className="text-2xl sm:text-4xl font-black tracking-tight text-amber-300">
+                        AMBULANCE {j.ambulance_id}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-center gap-3 text-sm sm:text-base font-bold text-white">
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-amber-500/20 border border-amber-400/30 text-amber-200">
+                          <Navigation className="w-4 h-4" />
+                          <span>
+                            {j.heading != null ? `Heading ${j.heading}°` : 'Approaching Junction'}
+                            {j.speedKmh ? ` • ${j.speedKmh} km/h` : ''}
+                          </span>
+                        </span>
+                        {typeof j.distance_m === 'number' && (
+                          <span className="px-3 py-1 rounded-xl bg-slate-800 border border-slate-700 font-mono text-white">
+                            {Math.round(j.distance_m)} m away
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs sm:text-sm text-slate-300">
+                        Advisory Alert Only — Emergency ambulance approaching {j.name} ({j.id}).
                       </p>
                     </div>
                   ))}
@@ -184,13 +287,129 @@ const V2IDashboardPage = () => {
             )}
           </div>
 
-          {/* Recent Cleared / Passed Alert Log (Only when historical alert events exist) */}
-          {recentAlerts.length > 0 && (
+          {/* Per-Junction Live Roadside Display Panels (J-01..J-04 or Mapped Pune Junctions) */}
+          {(corridorJunctions.length > 0 || allIntersections.length > 0) && (
+            <div className="pt-5 border-t border-slate-800">
+              <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-3 flex items-center justify-between">
+                <span>
+                  {corridorJunctions.length > 0
+                    ? `Live Junction Alert Displays (${corridorJunctions.length} Corridor Junctions)`
+                    : 'Mapped Corridor Junction Displays (Monitoring Standby)'}
+                </span>
+                <span className="text-slate-500">Auto Alert • 200m–450m Corridor</span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {corridorJunctions.length > 0
+                  ? corridorJunctions.map((j) => {
+                      const isActive = j.status === 'ACTIVE';
+                      const isPrep = j.status === 'PREPARING';
+                      const isPassed = j.status === 'PASSED';
+                      return (
+                        <div
+                          key={j.node_key || j.id}
+                          data-testid={`junction-display-${j.id}`}
+                          className={`p-4 rounded-2xl border-2 transition-all flex flex-col justify-between gap-2 ${
+                            isActive
+                              ? 'bg-red-950/60 border-red-400 shadow-lg shadow-red-500/20'
+                              : isPrep
+                                ? 'bg-amber-950/50 border-amber-400 shadow-lg shadow-amber-500/15'
+                                : isPassed
+                                  ? 'bg-emerald-950/35 border-emerald-500/50'
+                                  : 'bg-slate-950/90 border-slate-800'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-mono font-black px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-white">
+                              {j.id}
+                            </span>
+                            <span
+                              className={`text-[10px] font-mono font-black px-2 py-0.5 rounded-full uppercase ${
+                                isActive
+                                  ? 'bg-red-500 text-white animate-pulse'
+                                  : isPrep
+                                    ? 'bg-amber-400 text-slate-950'
+                                    : isPassed
+                                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                                      : 'bg-slate-800 text-slate-400'
+                              }`}
+                            >
+                              {isActive ? 'ALERT • ACTIVE' : isPrep ? 'PREPARING' : isPassed ? 'PASSED' : 'UPCOMING'}
+                            </span>
+                          </div>
+
+                          <div>
+                            <div className="text-xs font-bold text-white leading-snug line-clamp-2">
+                              {j.name}
+                            </div>
+                          </div>
+
+                          <div className="pt-1 border-t border-slate-800/80 text-[11px] font-mono">
+                            {isActive || isPrep ? (
+                              <div className={isActive ? 'text-red-200 font-bold' : 'text-amber-200 font-bold'}>
+                                AMBULANCE {j.ambulance_id}
+                                {typeof j.distance_m === 'number' ? ` • ${j.distance_m}m` : ''}
+                              </div>
+                            ) : isPassed ? (
+                              <div className="text-emerald-300 font-semibold">
+                                Cleared by {j.ambulance_id}
+                              </div>
+                            ) : (
+                              <div className="text-slate-500">
+                                {typeof j.distance_m === 'number' ? `${j.distance_m}m away` : 'No active alert'}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  : allIntersections.map((inter) => (
+                      <div
+                        key={inter.id}
+                        data-testid={`junction-display-${inter.device_id}`}
+                        className="p-4 rounded-2xl border border-slate-800 bg-slate-950/90 flex flex-col justify-between gap-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-mono font-bold text-amber-300">{inter.device_id}</span>
+                          <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400">
+                            STANDBY
+                          </span>
+                        </div>
+                        <div className="text-xs font-bold text-slate-200 leading-snug">{inter.name}</div>
+                        <div className="text-[11px] text-slate-500 font-mono pt-1 border-t border-slate-800/80">
+                          No active alert
+                        </div>
+                      </div>
+                    ))}
+              </div>
+            </div>
+          )}
+
+          {/* Recent Cleared / Passed Alert Log */}
+          {(passedCorridorJunctions.length > 0 || recentAlerts.length > 0) && (
             <div className="pt-5 border-t border-slate-800">
               <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-3">
                 Recent Cleared / Passed Alerts
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {passedCorridorJunctions.map((j) => (
+                  <div
+                    key={j.node_key || j.id}
+                    className="p-3 rounded-xl bg-slate-950 border border-emerald-500/30 flex items-center justify-between text-xs"
+                  >
+                    <div>
+                      <div className="font-bold text-emerald-300">
+                        {j.id} • {j.name}
+                      </div>
+                      <div className="text-slate-400">
+                        {j.ambulance_id} cleared junction
+                      </div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                      PASSED
+                    </span>
+                  </div>
+                ))}
                 {recentAlerts.slice(0, 4).map((a) => (
                   <div
                     key={a.id}

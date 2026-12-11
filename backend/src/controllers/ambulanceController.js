@@ -1,31 +1,65 @@
 const db = require('../db');
 const repository = require('../db/repository');
 const dispatchService = require('../services/dispatchService');
-const { ambulanceProvider, isLiveFleetConnected } = require('../services/ambulanceProvider');
+const routingService = require('../services/routingService');
+const { isLiveFleetConnected } = require('../services/ambulanceProvider');
 
 exports.getNearbyAmbulances = async (req, res) => {
   try {
     if (!req.query.lat || !req.query.lng) {
       return res.status(400).json({
         success: false,
-        message: 'Selected pickup coordinates (lat, lng) are required to generate local ambulances.'
+        message: 'Selected pickup coordinates (lat, lng) are required to list ambulances.'
       });
     }
 
     const lat = parseFloat(req.query.lat);
     const lng = parseFloat(req.query.lng);
     const emergencyType = req.query.emergency_type || '';
-    const radius = parseFloat(req.query.radius) || 25;
+    const radiusKm = parseFloat(req.query.radius) || 25;
 
-    // Use dynamic India-wide ambulance provider
-    const ambulances = await ambulanceProvider.getNearbyAmbulances(lat, lng, radius, emergencyType);
+    const all = await repository.findAllAmbulances();
+    const ambulances = all
+      .filter((a) => {
+        const st = a.availability_state || a.status || 'OFFLINE';
+        if (st !== 'AVAILABLE' && st !== 'ONLINE') return false;
+        return routingService.isValidCoord(Number(a.latest_lat ?? a.latitude), Number(a.latest_lng ?? a.longitude));
+      })
+      .map((a) => {
+        const ambLat = Number(a.latest_lat ?? a.latitude);
+        const ambLng = Number(a.latest_lng ?? a.longitude);
+        const distanceMeters = routingService.haversineDistanceMeters(lat, lng, ambLat, ambLng);
+        const distanceKm = +(distanceMeters / 1000).toFixed(1);
+        const etaMinutes = Math.max(2, Math.round((distanceKm / 35) * 60));
+        const st = a.availability_state || a.status || 'AVAILABLE';
+        return {
+          ...a,
+          latitude: ambLat,
+          longitude: ambLng,
+          distanceKm,
+          distanceMeters,
+          etaMinutes,
+          status: st,
+          availability_state: st,
+          isDemoFleet: false,
+          source: 'CORRIDORX_FLEET_REGISTRY'
+        };
+      })
+      .filter((a) => a.distanceKm <= radiusKm)
+      .sort((a, b) => {
+        // Put AVAILABLE units ahead of BUSY/OFFLINE, then nearest
+        const aAvail = a.availability_state === 'AVAILABLE' || a.availability_state === 'ONLINE' ? 0 : 1;
+        const bAvail = b.availability_state === 'AVAILABLE' || b.availability_state === 'ONLINE' ? 0 : 1;
+        if (aAvail !== bAvail) return aAvail - bAvail;
+        return a.distanceKm - b.distanceKm;
+      });
 
     return res.status(200).json({
       success: true,
       count: ambulances.length,
       userLocation: { lat, lng },
       isLiveFleetConnected,
-      fleetType: isLiveFleetConnected ? 'EXTERNAL_REAL_FLEET' : 'DEMO_DYNAMIC_FLEET',
+      fleetType: isLiveFleetConnected ? 'EXTERNAL_REAL_FLEET' : 'CORRIDORX_REGISTERED_FLEET',
       ambulances
     });
   } catch (err) {

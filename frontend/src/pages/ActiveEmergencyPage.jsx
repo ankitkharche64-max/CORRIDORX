@@ -69,7 +69,7 @@ export const ActiveEmergencyPage = () => {
                   {!isArrived && !isPickupPhase && 'STAGE 2: ACTIVE EMERGENCY CORRIDOR • GREEN WAVE ON'}
                 </span>
                 <span className="text-xs text-slate-400 font-mono">
-                  UNIT: {selectedAmbulance?.id || 'AMB-101'}
+                  UNIT: {selectedAmbulance?.id || 'Assigning...'}
                 </span>
               </div>
               <h1 className="text-base sm:text-lg font-black text-white mt-0.5">
@@ -114,7 +114,7 @@ export const ActiveEmergencyPage = () => {
 
           <div className="text-[11px] font-mono text-emerald-400">
             {isPickupPhase 
-              ? `Route 1: ${selectedAmbulance?.id} Base → ${emergencyRequest.pickupLocation}`
+              ? `Route 1: ${selectedAmbulance?.id ? `${selectedAmbulance.id} Base` : 'Assigned Ambulance'} → ${emergencyRequest.pickupLocation}`
               : `Route 2: ${emergencyRequest.pickupLocation} → ${selectedHospital?.name}`}
           </div>
         </div>

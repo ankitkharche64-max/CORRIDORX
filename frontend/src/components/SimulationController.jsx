@@ -4,6 +4,7 @@ import { Play, Pause, RotateCcw, FastForward, Navigation, Gauge, Clock } from 'l
 
 export const SimulationController = () => {
   const {
+    currentUserRole,
     isSimulating,
     startSimulation,
     pauseSimulation,
@@ -18,6 +19,7 @@ export const SimulationController = () => {
     tripStatus
   } = useEmergency();
 
+  const isDriver = currentUserRole === 'DRIVER';
   const isPickupPhase = tripStage === 'PICKUP_STAGE';
   const isArrived = tripStatus === 'ARRIVED_AT_HOSPITAL' || tripStatus === 'COMPLETED' || tripStatus === 'ARRIVED';
 
@@ -38,15 +40,18 @@ export const SimulationController = () => {
           </div>
           <div>
             <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-300">
-              Corridor Telemetry & Simulator
+              {isDriver ? 'Corridor Telemetry & Simulator' : 'Live Ambulance Telemetry Stream'}
             </h4>
             <p className="text-[11px] text-slate-400">
-              Real-time Node Handover • Dynamic Preemption
+              {isDriver
+                ? 'Real-time Node Handover • Driver Authoritative Feed'
+                : 'Synchronized with Driver & Backend Corridor Engine'}
             </p>
           </div>
         </div>
 
-        {/* Playback Controls */}
+        {/* Playback Controls (Driver only) */}
+        {isDriver && (
         <div className="flex items-center gap-2">
           {isSimulating ? (
             <button
@@ -106,6 +111,7 @@ export const SimulationController = () => {
             ))}
           </div>
         </div>
+        )}
       </div>
 
       {/* Telemetry Metric Gauges */}

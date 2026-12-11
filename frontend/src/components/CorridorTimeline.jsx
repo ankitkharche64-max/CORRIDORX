@@ -16,12 +16,12 @@ export const CorridorTimeline = () => {
           </div>
           <div>
             <h3 className="text-sm font-bold text-white tracking-tight">
-              {isPickupPhase ? 'Emergency Corridor Active • Dispatch to Patient' : 'Emergency Corridor Active • Transit to Trauma Bay'}
+              {isPickupPhase ? 'Corridor Monitoring • En Route to Pickup' : 'Corridor Monitoring • En Route to Hospital'}
             </h3>
             <p className="text-[11px] text-slate-400">
-              {isPickupPhase 
-                ? 'Traffic signals clearing intersections ahead of ambulance towards pickup point' 
-                : 'Roadside Traffic Lights & LED Gantry Pre-emption Active towards Hospital'}
+              {isPickupPhase
+                ? 'Authoritative backend intersection tracking synchronized across driver, patient, and V2I displays'
+                : 'Live backend advisory corridor tracking synchronized across all connected devices'}
             </p>
           </div>
         </div>
@@ -43,7 +43,7 @@ export const CorridorTimeline = () => {
 
           return (
             <div
-              key={node.id}
+              key={node.node_key || `${node.id}-${index}`}
               className={`relative rounded-xl p-3 border transition-all duration-300 flex flex-col justify-between ${
                 isActive
                   ? 'bg-red-950/40 border-red-500 shadow-lg shadow-red-500/20 ring-1 ring-red-400'

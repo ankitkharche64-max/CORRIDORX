@@ -315,8 +315,220 @@ const repository = {
   },
 
   // --------------------------------------------------------------------------
-  // V2I / V2V Alerts & Audit Logs
+  // V2I / V2V Alerts, Offers, GPS & Audit Logs
   // --------------------------------------------------------------------------
+  async findRequestById(id) {
+    if (isPostgresConfigured()) {
+      const res = await query('SELECT * FROM emergency_requests WHERE id = $1 LIMIT 1', [id]);
+      return res.rows[0] || null;
+    }
+    return db.emergency_requests.findById(id);
+  },
+
+  async updateEmergencyRequest(id, updates) {
+    if (isPostgresConfigured()) {
+      const fields = [];
+      const values = [];
+      let idx = 1;
+      for (const k of ['status', 'cancellation_reason', 'cancelled_at']) {
+        if (updates[k] !== undefined) {
+          fields.push(`${k} = $${idx++}`);
+          values.push(updates[k]);
+        }
+      }
+      if (fields.length === 0) return this.findRequestById(id);
+      fields.push('updated_at = NOW()');
+      values.push(id);
+      const res = await query(
+        `UPDATE emergency_requests SET ${fields.join(', ')} WHERE id = $${idx} RETURNING *`,
+        values
+      );
+      return res.rows[0] || null;
+    }
+    return db.emergency_requests.update(id, updates);
+  },
+
+  async createDispatchOffer(offer) {
+    if (isPostgresConfigured()) {
+      const res = await query(
+        `INSERT INTO dispatch_offers (id, request_id, ambulance_id, offer_status, offered_at, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+        [offer.id, offer.request_id, offer.ambulance_id, offer.offer_status || 'SENT', offer.offered_at, offer.expires_at]
+      );
+      return res.rows[0];
+    }
+    return db.dispatch_offers.insert(offer);
+  },
+
+  async findDispatchOfferById(id) {
+    if (isPostgresConfigured()) {
+      const res = await query('SELECT * FROM dispatch_offers WHERE id = $1 LIMIT 1', [id]);
+      return res.rows[0] || null;
+    }
+    return db.dispatch_offers.findById(id);
+  },
+
+  async findOffersByRequestId(requestId) {
+    if (isPostgresConfigured()) {
+      const res = await query('SELECT * FROM dispatch_offers WHERE request_id = $1 ORDER BY offered_at ASC', [requestId]);
+      return res.rows;
+    }
+    return db.dispatch_offers.find((o) => o.request_id === requestId);
+  },
+
+  async findPendingOfferForAmbulance(ambulanceId) {
+    if (isPostgresConfigured()) {
+      const res = await query(
+        `SELECT * FROM dispatch_offers WHERE ambulance_id = $1 AND offer_status = 'SENT' ORDER BY offered_at DESC LIMIT 1`,
+        [ambulanceId]
+      );
+      return res.rows[0] || null;
+    }
+    const matches = db.dispatch_offers.find((o) => o.ambulance_id === ambulanceId && o.offer_status === 'SENT');
+    return matches[matches.length - 1] || null;
+  },
+
+  async updateDispatchOffer(id, updates) {
+    if (isPostgresConfigured()) {
+      const fields = [];
+      const values = [];
+      let idx = 1;
+      for (const k of ['offer_status', 'rejection_reason', 'responded_at']) {
+        if (updates[k] !== undefined) {
+          fields.push(`${k} = $${idx++}`);
+          values.push(updates[k]);
+        }
+      }
+      if (fields.length === 0) return this.findDispatchOfferById(id);
+      values.push(id);
+      const res = await query(
+        `UPDATE dispatch_offers SET ${fields.join(', ')} WHERE id = $${idx} RETURNING *`,
+        values
+      );
+      return res.rows[0] || null;
+    }
+    return db.dispatch_offers.update(id, updates);
+  },
+
+  async findActiveTripsList() {
+    if (isPostgresConfigured()) {
+      const res = await query(
+        `SELECT * FROM trips WHERE state NOT IN ('COMPLETED', 'TRIP_SUMMARY_GENERATED', 'CANCELLED', 'EXPIRED') ORDER BY created_at DESC`
+      );
+      return res.rows;
+    }
+    return db.trips.find((t) => {
+      const s = t.status || t.state;
+      return !['COMPLETED', 'TRIP_SUMMARY_GENERATED', 'CANCELLED', 'EXPIRED'].includes(s);
+    });
+  },
+
+  async upsertCorridorNodesForTrip(tripId, nextNodes) {
+    db.data.corridor_nodes = (db.data.corridor_nodes || []).filter((n) => n.trip_id !== tripId);
+    const normalized = (nextNodes || []).map((node, idx) => ({
+      ...node,
+      trip_id: tripId,
+      node_key: node.node_key || `${tripId}-S${node.stage || 1}-J-0${node.sequence || idx + 1}`
+    }));
+    db.data.corridor_nodes.push(...normalized);
+    db.persist();
+    if (!isPostgresConfigured()) {
+      db.trips.update(tripId, { nodes: normalized });
+    }
+    return normalized;
+  },
+
+  async findCorridorNodesForTrip(tripId) {
+    const stored = db.corridor_nodes.find((n) => n.trip_id === tripId);
+    if (stored.length > 0) return stored.sort((a, b) => (a.sequence || 0) - (b.sequence || 0));
+    const trip = await this.findTripById(tripId);
+    return Array.isArray(trip?.nodes) ? trip.nodes : [];
+  },
+
+  async recordGpsUpdate(entry) {
+    if (isPostgresConfigured()) {
+      await query(
+        `INSERT INTO gps_updates (id, entity_type, entity_id, trip_id, latitude, longitude, accuracy_m, heading, speed_kmh, source, recorded_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        [
+          entry.id,
+          entry.entity_type || 'AMBULANCE',
+          entry.entity_id,
+          entry.trip_id || null,
+          entry.latitude,
+          entry.longitude,
+          entry.accuracy_m ?? null,
+          entry.heading ?? null,
+          entry.speed_kmh ?? null,
+          entry.source || 'DEVICE',
+          entry.recorded_at || new Date().toISOString()
+        ]
+      );
+      return entry;
+    }
+    return db.gps_updates.insert(entry);
+  },
+
+  async findActiveAlertForTarget(tripId, alertType, targetDeviceId) {
+    if (isPostgresConfigured()) {
+      const res = await query(
+        `SELECT * FROM alert_events WHERE trip_id = $1 AND alert_type = $2 AND target_device_id = $3 AND state = 'ACTIVE' LIMIT 1`,
+        [tripId, alertType, targetDeviceId]
+      );
+      return res.rows[0] || null;
+    }
+    return db.alert_events.findOne(
+      (a) => a.trip_id === tripId && a.alert_type === alertType && a.target_device_id === targetDeviceId && a.state === 'ACTIVE'
+    );
+  },
+
+  async saveAlertEvent(alert) {
+    if (isPostgresConfigured()) {
+      const res = await query(
+        `INSERT INTO alert_events (id, alert_type, trip_id, ambulance_id, target_device_id, intersection_id, vehicle_id, approach_direction, distance_m, state, delivery_status, triggered_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *`,
+        [
+          alert.id,
+          alert.alert_type,
+          alert.trip_id,
+          alert.ambulance_id,
+          alert.target_device_id,
+          alert.intersection_id || null,
+          alert.vehicle_id || null,
+          alert.approach_direction || null,
+          alert.distance_m ?? null,
+          alert.state || 'ACTIVE',
+          alert.delivery_status || 'SENT',
+          alert.triggered_at || new Date().toISOString()
+        ]
+      );
+      return res.rows[0];
+    }
+    return db.alert_events.insert(alert);
+  },
+
+  async updateAlertEvent(id, updates) {
+    if (isPostgresConfigured()) {
+      const fields = [];
+      const values = [];
+      let idx = 1;
+      for (const k of ['state', 'distance_m', 'approach_direction', 'cleared_at']) {
+        if (updates[k] !== undefined) {
+          fields.push(`${k} = $${idx++}`);
+          values.push(updates[k]);
+        }
+      }
+      if (fields.length === 0) return null;
+      values.push(id);
+      const res = await query(
+        `UPDATE alert_events SET ${fields.join(', ')} WHERE id = $${idx} RETURNING *`,
+        values
+      );
+      return res.rows[0] || null;
+    }
+    return db.alert_events.update(id, updates);
+  },
+
   async findAlertsForDevice(deviceId) {
     if (isPostgresConfigured()) {
       const res = await query(
@@ -325,7 +537,7 @@ const repository = {
       );
       return res.rows;
     }
-    return db.alert_events.find((a) => a.target_device_id === deviceId);
+    return db.alert_events.find((a) => a.target_device_id === deviceId).slice(-20).reverse();
   },
 
   async logAudit(entityType, entityId, action, actorRole, actorId, metadata = {}) {

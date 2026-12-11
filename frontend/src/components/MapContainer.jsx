@@ -45,17 +45,22 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
   latestWaypointsRef.current = activeWaypoints;
   latestSimIndexRef.current = simulationIndex;
 
-  // Single Source of Truth
-  const pickupLocation = activeTrip?.pickupLocation || { 
-    lat: DEMO_CONFIG.pickup.lat, 
-    lng: DEMO_CONFIG.pickup.lng, 
-    address: DEMO_CONFIG.pickup.name 
+  // Single Source of Truth (guaranteed finite LngLat coordinates)
+  const rawPickup = activeTrip?.pickupLocation;
+  const safePickupLat = Number.isFinite(Number(rawPickup?.lat)) ? Number(rawPickup.lat) : 18.5074;
+  const safePickupLng = Number.isFinite(Number(rawPickup?.lng)) ? Number(rawPickup.lng) : 73.8065;
+  const pickupLocation = {
+    lat: safePickupLat,
+    lng: safePickupLng,
+    address: rawPickup?.address || DEMO_CONFIG.pickup.name,
+    name: rawPickup?.name || DEMO_CONFIG.pickup.name
   };
 
-  const hospitalPoint = {
-    lat: selectedHospital?.latitude ?? selectedHospital?.lat ?? selectedHospital?.location?.lat ?? 18.5020,
-    lng: selectedHospital?.longitude ?? selectedHospital?.lng ?? selectedHospital?.location?.lng ?? 73.8290
-  };
+  const rawHospLat = selectedHospital ? Number(selectedHospital.latitude ?? selectedHospital.lat ?? selectedHospital.location?.lat) : NaN;
+  const rawHospLng = selectedHospital ? Number(selectedHospital.longitude ?? selectedHospital.lng ?? selectedHospital.location?.lng) : NaN;
+  const hospitalPoint = Number.isFinite(rawHospLat) && Number.isFinite(rawHospLng)
+    ? { lat: rawHospLat, lng: rawHospLng }
+    : { lat: null, lng: null };
 
   const isPickupStage = tripStage === 'PICKUP_STAGE';
 
@@ -229,6 +234,7 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+    if (!Number.isFinite(pickupLocation?.lat) || !Number.isFinite(pickupLocation?.lng)) return;
     map.flyTo({
       center: [pickupLocation.lng, pickupLocation.lat],
       zoom: 14,
@@ -328,7 +334,14 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
   // -------------------------------------------------------------
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !currentCoords?.lat || !currentCoords?.lng) return;
+    if (!map) return;
+    if (!Number.isFinite(Number(currentCoords?.lat)) || !Number.isFinite(Number(currentCoords?.lng))) {
+      if (ambulanceMarkerRef.current) {
+        ambulanceMarkerRef.current.remove();
+        ambulanceMarkerRef.current = null;
+      }
+      return;
+    }
 
     if (!ambulanceMarkerRef.current) {
       const el = document.createElement('div');
@@ -342,7 +355,7 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
             <span style="font-size: 22px; line-height: 1;">🚑</span>
           </div>
           <div id="amb-speed-badge" style="margin-top: 3px; background: #111827; color: #fca5a5; border: 1.5px solid #ef4444; padding: 2px 7px; border-radius: 6px; font-size: 10px; font-weight: 800; white-space: nowrap; font-family: monospace; box-shadow: 0 2px 8px rgba(0,0,0,0.45);">
-            ${selectedAmbulance?.id || 'AMB-101'} • ${currentSpeedKmh} KM/H
+            ${selectedAmbulance?.id || 'AMB'} • ${currentSpeedKmh} KM/H
           </div>
         </div>
       `;
@@ -355,7 +368,7 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
       const markerEl = ambulanceMarkerRef.current.getElement();
       const badge = markerEl?.querySelector('#amb-speed-badge');
       if (badge) {
-        badge.innerText = `${selectedAmbulance?.id || 'AMB-101'} • ${currentSpeedKmh} KM/H`;
+        badge.innerText = `${selectedAmbulance?.id || 'AMB'} • ${currentSpeedKmh} KM/H`;
       }
       const iconWrap = markerEl?.querySelector('#amb-icon-wrapper');
       if (iconWrap && currentHeading > 0) {
@@ -369,7 +382,14 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
   // -------------------------------------------------------------
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !hospitalPoint?.lat || !hospitalPoint?.lng) return;
+    if (!map) return;
+    if (!hospitalPoint?.lat || !hospitalPoint?.lng) {
+      if (hospitalMarkerRef.current) {
+        hospitalMarkerRef.current.remove();
+        hospitalMarkerRef.current = null;
+      }
+      return;
+    }
 
     if (hospitalMarkerRef.current) {
       hospitalMarkerRef.current.remove();
@@ -472,6 +492,9 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
       availableAmbulances
         .filter(a => a.id !== selectedAmbulance?.id)
         .forEach(amb => {
+          const aLat = Number(amb.lat ?? amb.latitude);
+          const aLng = Number(amb.lng ?? amb.longitude);
+          if (!Number.isFinite(aLat) || !Number.isFinite(aLng)) return;
           const el = document.createElement('div');
           el.className = `cx-avail-amb-${amb.id}`;
           el.style.zIndex = '30';
@@ -492,7 +515,7 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
           `;
 
           const m = new maplibregl.Marker({ element: el })
-            .setLngLat([amb.lng, amb.lat])
+            .setLngLat([aLng, aLat])
             .addTo(map);
 
           availableMarkersRef.current.push(m);
@@ -518,6 +541,9 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
 
     if (Array.isArray(nodes) && nodes.length > 0) {
       nodes.forEach(node => {
+        const nLat = Number(node?.latitude ?? node?.lat ?? node?.location?.lat);
+        const nLng = Number(node?.longitude ?? node?.lng ?? node?.location?.lng);
+        if (!Number.isFinite(nLat) || !Number.isFinite(nLng)) return;
         // Junction Traffic Light marker (🚦)
         const isAct = node.status === 'ACTIVE';
         const isPrep = node.status === 'PREPARING';
@@ -545,7 +571,7 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
         `;
 
         const m = new maplibregl.Marker({ element: el })
-          .setLngLat([node.location?.lng || node.lng, node.location?.lat || node.lat])
+          .setLngLat([nLng, nLat])
           .addTo(map);
 
         nodeMarkersRef.current.push(m);
@@ -572,10 +598,10 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
           <span className={`w-2.5 h-2.5 rounded-full ${!isArrived && corridorStatus === 'ACTIVE' ? 'bg-red-500 animate-ping' : (isArrived ? 'bg-emerald-500' : 'bg-blue-600')}`} />
           <span className="font-sans font-bold text-slate-800 text-[12px]">
             {isArrived 
-              ? 'DESTINATION REACHED • CORRIDOR RELEASED • SIGNALS NORMALIZED' 
+              ? 'DESTINATION REACHED • CORRIDOR MONITORING RELEASED' 
               : (tripStage === 'PICKUP_STAGE'
-                  ? (tripStatus === 'ARRIVED_AT_PICKUP' ? 'PICKUP REACHED • PATIENT BOARDING • CORRIDOR ACTIVE' : 'EMERGENCY CORRIDOR • GREEN WAVE TO PICKUP')
-                  : 'EMERGENCY CORRIDOR • GREEN WAVE TO HOSPITAL')}
+                  ? (tripStatus === 'ARRIVED_AT_PICKUP' ? 'PICKUP REACHED • PATIENT BOARDING' : 'CORRIDOR ACTIVE • EN ROUTE TO PICKUP')
+                  : 'CORRIDOR ACTIVE • EN ROUTE TO HOSPITAL')}
           </span>
           {/* Smart-EVP Route Deviation Warning */}
           {isRouteDeviated ? (
@@ -614,20 +640,20 @@ export const MapContainer = ({ height = "100%", interactive = true, showHospital
       {corridorStatus === 'ACTIVE' && !isArrived && (
         <div className="absolute top-14 right-4 z-[400] bg-white/95 backdrop-blur-md border border-slate-200/90 p-2.5 rounded-2xl shadow-xl text-xs space-y-1.5 pointer-events-auto hidden sm:block">
           <div className="font-bold text-[10px] text-slate-600 tracking-wider uppercase mb-1 flex items-center justify-between gap-2 border-b border-slate-100 pb-1">
-            <span>Signal Preemption</span>
-            <span className="font-mono text-emerald-600 font-bold">V2X WAVE</span>
+            <span>Corridor Status</span>
+            <span className="font-mono text-emerald-600 font-bold">V2I SYNC</span>
           </div>
           <div className="flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse"></span>
-            <span className="text-slate-800 font-medium text-[11px]">ACTIVE (Preempted Green)</span>
+            <span className="text-slate-800 font-medium text-[11px]">ACTIVE (Approaching &lt; 200m)</span>
           </div>
           <div className="flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-full bg-amber-400"></span>
-            <span className="text-slate-800 font-medium text-[11px]">PREPARING (Warning Phase)</span>
+            <span className="text-slate-800 font-medium text-[11px]">PREPARING (Upcoming)</span>
           </div>
           <div className="flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
-            <span className="text-slate-800 font-medium text-[11px]">PASSED / NORMALIZED</span>
+            <span className="text-slate-800 font-medium text-[11px]">PASSED / CLEARED</span>
           </div>
         </div>
       )}

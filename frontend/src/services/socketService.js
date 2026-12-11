@@ -107,7 +107,7 @@ class SocketService {
   joinTrip(tripId) {
     if (!tripId) return;
     this.activeSubscriptions.set('trip', tripId);
-    if (this.socket && this.isConnected) {
+    if (this.socket && this.socket.connected) {
       this.socket.emit('join:trip', tripId);
     }
   }
@@ -115,7 +115,7 @@ class SocketService {
   joinAmbulance(ambulanceId) {
     if (!ambulanceId) return;
     this.activeSubscriptions.set('ambulance', ambulanceId);
-    if (this.socket && this.isConnected) {
+    if (this.socket && this.socket.connected) {
       this.socket.emit('join:ambulance', ambulanceId);
     }
   }
@@ -123,7 +123,7 @@ class SocketService {
   joinV2I(deviceId) {
     if (!deviceId) return;
     this.activeSubscriptions.set('v2i', deviceId);
-    if (this.socket && this.isConnected) {
+    if (this.socket && this.socket.connected) {
       this.socket.emit('join:v2i', deviceId);
     }
   }
@@ -131,25 +131,76 @@ class SocketService {
   joinV2V(deviceId) {
     if (!deviceId) return;
     this.activeSubscriptions.set('v2v', deviceId);
-    if (this.socket && this.isConnected) {
+    if (this.socket && this.socket.connected) {
       this.socket.emit('join:v2v', deviceId);
     }
   }
 
   // Emitters
   sendAmbulanceTelemetry(payload) {
-    if (this.socket && this.isConnected) {
+    if (this.socket && this.socket.connected) {
       this.socket.emit('ambulance:telemetry', payload);
     }
   }
 
   updateAmbulanceStatus(ambulanceId, status) {
-    if (this.socket && this.isConnected) {
+    if (this.socket && this.socket.connected) {
       this.socket.emit('ambulance:status', { ambulanceId, status });
     }
   }
 
   // Listeners
+  onDispatchOffer(callback) {
+    if (!this.socket && !this.connect()) return () => {};
+    this.socket.on('dispatch:offer', callback);
+    return () => this.socket?.off('dispatch:offer', callback);
+  }
+
+  onDispatchOfferExpired(callback) {
+    if (!this.socket && !this.connect()) return () => {};
+    this.socket.on('dispatch:offerExpired', callback);
+    this.socket.on('dispatch:offerCleared', callback);
+    return () => {
+      this.socket?.off('dispatch:offerExpired', callback);
+      this.socket?.off('dispatch:offerCleared', callback);
+    };
+  }
+
+  onDispatchSearching(callback) {
+    if (!this.socket && !this.connect()) return () => {};
+    this.socket.on('dispatch:searching', callback);
+    return () => this.socket?.off('dispatch:searching', callback);
+  }
+
+  onDispatchUnavailable(callback) {
+    if (!this.socket && !this.connect()) return () => {};
+    this.socket.on('dispatch:unavailable', callback);
+    return () => this.socket?.off('dispatch:unavailable', callback);
+  }
+
+  onTripAssigned(callback) {
+    if (!this.socket && !this.connect()) return () => {};
+    this.socket.on('trip:assigned', callback);
+    return () => this.socket?.off('trip:assigned', callback);
+  }
+
+  onTripSynced(callback) {
+    if (!this.socket && !this.connect()) return () => {};
+    this.socket.on('trip:synced', callback);
+    return () => this.socket?.off('trip:synced', callback);
+  }
+
+  onTripCancelled(callback) {
+    if (!this.socket && !this.connect()) return () => {};
+    this.socket.on('trip:cancelled', callback);
+    return () => this.socket?.off('trip:cancelled', callback);
+  }
+
+  onTripCompleted(callback) {
+    if (!this.socket && !this.connect()) return () => {};
+    this.socket.on('trip:completed', callback);
+    return () => this.socket?.off('trip:completed', callback);
+  }
   onTripLocation(callback) {
     if (!this.socket && !this.connect()) return () => {};
     this.socket.on('trip:locationUpdated', callback);
@@ -190,6 +241,24 @@ class SocketService {
     if (!this.socket && !this.connect()) return () => {};
     this.socket.on('v2v:vehicleUpdated', callback);
     return () => this.socket?.off('v2v:vehicleUpdated', callback);
+  }
+
+  onV2IAlert(callback) {
+    if (!this.socket && !this.connect()) return () => {};
+    this.socket.on('v2i:alert', callback);
+    return () => this.socket?.off('v2i:alert', callback);
+  }
+
+  onV2ICleared(callback) {
+    if (!this.socket && !this.connect()) return () => {};
+    this.socket.on('v2i:cleared', callback);
+    return () => this.socket?.off('v2i:cleared', callback);
+  }
+
+  onV2IJunctionAlerts(callback) {
+    if (!this.socket && !this.connect()) return () => {};
+    this.socket.on('v2i:junction-alerts', callback);
+    return () => this.socket?.off('v2i:junction-alerts', callback);
   }
 
   disconnect() {

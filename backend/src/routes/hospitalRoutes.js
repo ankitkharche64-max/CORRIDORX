@@ -3,6 +3,7 @@ const router = express.Router();
 const hospitalController = require('../controllers/hospitalController');
 const { authenticate, authorize } = require('../middleware/auth');
 
+router.get('/ranked', hospitalController.getRankedHospitals);
 router.get('/', hospitalController.getAllHospitals);
 router.get('/nearby', hospitalController.searchNearbyPlaces);
 router.get('/nearby-places', hospitalController.searchNearbyPlaces);

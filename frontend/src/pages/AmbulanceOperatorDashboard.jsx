@@ -17,21 +17,32 @@ import {
 } from 'lucide-react';
 
 export const AmbulanceOperatorDashboard = () => {
-  const { 
-    selectedAmbulance, 
-    selectedHospital, 
-    emergencyRequest, 
+  const {
+    activeDriver,
+    driverDutyStatus,
+    toggleDriverDuty,
+    pendingOffer,
+    offerCountdownSec,
+    respondToDispatchOffer,
+    serverTrip,
+    selectedAmbulance,
+    selectedHospital,
+    nearbyHospitals,
+    selectBackendHospital,
+    emergencyRequest,
     tripStage,
-    tripStatus, 
+    tripStatus,
     corridorStatus,
-    handleArrival, 
+    handleArrival,
     handlePatientPickedUp,
     startHospitalJourney,
     startPickupJourney,
-    isSimulating, 
-    startSimulation, 
+    isSimulating,
+    startSimulation,
     pauseSimulation,
     stepForwardSimulation,
+    gpsStreamingEnabled,
+    setGpsStreamingEnabled,
     currentSpeedKmh,
     currentHeading,
     routeDeviation,
@@ -43,19 +54,102 @@ export const AmbulanceOperatorDashboard = () => {
     etaToHospital,
     distanceRemainingKm,
     etaMinutes,
+    pickupLocation,
     resetDemo
   } = useEmergency();
 
-  const [hasAccepted, setHasAccepted] = useState(true);
+  const [isRespondingOffer, setIsRespondingOffer] = useState(false);
+  const [offerError, setOfferError] = useState(null);
   const isPickupPhase = tripStage === 'PICKUP_STAGE';
   const isArrivedPickup = tripStatus === 'ARRIVED_AT_PICKUP';
-  const isPatientOnboard = tripStatus === 'PATIENT_ONBOARD';
-  const isHospitalPhase = tripStage === 'HOSPITAL_STAGE';
+  const isPatientOnboard = tripStatus === 'PATIENT_ONBOARD' || tripStatus === 'PICKUP_CONFIRMED' || tripStatus === 'HOSPITAL_SELECTION';
+  const isHospitalPhase = tripStage === 'HOSPITAL_STAGE' && !isPatientOnboard;
   const isArrivedHospital = tripStatus === 'ARRIVED_AT_HOSPITAL' || tripStatus === 'COMPLETED';
+  const driverUnit = selectedAmbulance || activeDriver;
+
+  const offerTripId = pendingOffer?.tripId || pendingOffer?.trip_id;
+
+  const handleOfferDecision = async (decision) => {
+    if (!offerTripId) return;
+    setIsRespondingOffer(true);
+    setOfferError(null);
+    try {
+      await respondToDispatchOffer(offerTripId, decision);
+    } catch (err) {
+      setOfferError(err.message);
+    } finally {
+      setIsRespondingOffer(false);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-slate-950 text-white py-6 px-4 sm:px-6 lg:px-8">
       <div className="max-w-7xl mx-auto space-y-5">
+
+        {/* Incoming Dispatch Offer Banner (20-second driver response window) */}
+        {pendingOffer && (
+          <div className="bg-gradient-to-r from-red-950/90 via-slate-900 to-slate-900 border-2 border-red-500 rounded-3xl p-5 shadow-2xl flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span className="px-2.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-black uppercase tracking-wider animate-pulse">
+                  INCOMING PICKUP OFFER • {offerCountdownSec}s
+                </span>
+                <span className="text-xs font-mono text-amber-300">Trip {offerTripId}</span>
+              </div>
+              <h2 className="text-lg font-black text-white">
+                {pendingOffer.emergencyType || pendingOffer.emergency_type || 'Emergency Pickup Request'} ({pendingOffer.victimCount || pendingOffer.victim_count || 1} victim)
+              </h2>
+              <p className="text-xs text-slate-300">
+                Pickup: <strong className="text-white">{pendingOffer.pickupAddress || pendingOffer.pickup_address || 'Karvenagar, Pune'}</strong>
+                {pendingOffer.distanceKm ? ` • ~${pendingOffer.distanceKm} km away` : ''}
+              </p>
+              {offerError && <p className="text-xs text-red-400 font-semibold">{offerError}</p>}
+            </div>
+            <div className="flex items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                disabled={isRespondingOffer}
+                onClick={() => handleOfferDecision('ACCEPT')}
+                className="px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black text-xs shadow-lg shadow-emerald-600/30 transition-all"
+              >
+                OK — ACCEPT PICKUP
+              </button>
+              <button
+                type="button"
+                disabled={isRespondingOffer}
+                onClick={() => handleOfferDecision('REJECT')}
+                className="px-4 py-3 rounded-xl bg-slate-800 hover:bg-red-950/80 text-slate-200 hover:text-red-300 font-bold text-xs border border-slate-700 transition-all"
+              >
+                REJECT
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Driver Standby Status Banner when idle */}
+        {!pendingOffer && !serverTrip && (
+          <div className="bg-slate-900/90 border border-slate-800 rounded-2xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5">
+              <span className={`w-2.5 h-2.5 rounded-full ${driverDutyStatus === 'ONLINE' ? 'bg-emerald-500 animate-pulse' : 'bg-slate-500'}`} />
+              <span className="font-semibold text-slate-200">
+                {driverDutyStatus === 'ONLINE'
+                  ? 'Unit Ready & Online — Waiting for patient pickup request...'
+                  : 'Unit Currently Offline — Go Online to receive emergency offers.'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => toggleDriverDuty()}
+              className={`px-3.5 py-1.5 rounded-xl font-bold text-xs border transition-all ${
+                driverDutyStatus === 'ONLINE'
+                  ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-600/30'
+                  : 'bg-blue-600 hover:bg-blue-500 text-white border-blue-500'
+              }`}
+            >
+              {driverDutyStatus === 'ONLINE' ? 'ONLINE • CLICK TO PAUSE' : 'GO ONLINE'}
+            </button>
+          </div>
+        )}
         
         {/* Driver Cockpit Header */}
         <div className="bg-slate-900 rounded-3xl p-5 border border-slate-800 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -76,20 +170,37 @@ export const AmbulanceOperatorDashboard = () => {
                 }`}>
                   {isPickupPhase ? 'STAGE 1: PILOT DISPATCH TO PICKUP' : 'STAGE 2: CORRIDORX EMERGENCY RUN'}
                 </span>
-                <span className="text-xs text-slate-400">UNIT: <strong className="text-white">{selectedAmbulance?.id}</strong></span>
+                <span className="text-xs text-slate-400">UNIT: <strong className="text-white">{driverUnit?.id}</strong></span>
               </div>
               <h1 className="text-xl font-black text-white mt-0.5">
-                {selectedAmbulance?.name}
+                {driverUnit?.name || `${driverUnit?.category || 'ALS'} Unit`}
               </h1>
               <p className="text-xs text-slate-400">
-                Pilot: <strong className="text-slate-200">{selectedAmbulance?.driverName}</strong> • Vehicle: <strong className="text-slate-200">{selectedAmbulance?.vehicleNumber}</strong>
+                Pilot: <strong className="text-slate-200">{driverUnit?.driverName || driverUnit?.name}</strong> • Vehicle: <strong className="text-slate-200">{driverUnit?.vehicleNumber || 'IND-EMS-102'}</strong>
               </p>
             </div>
           </div>
 
           {/* Cockpit Actions */}
           <div className="flex flex-wrap items-center gap-2">
-            {isArrivedHospital ? (
+            {serverTrip && (
+              <button
+                type="button"
+                onClick={() => setGpsStreamingEnabled((prev) => !prev)}
+                className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all ${
+                  gpsStreamingEnabled
+                    ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/40'
+                    : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                }`}
+              >
+                {gpsStreamingEnabled ? 'GPS Feed: LIVE' : 'Use Real GPS'}
+              </button>
+            )}
+            {!serverTrip ? (
+              <span className="px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-mono border border-slate-700">
+                STANDBY • AWAITING PICKUP OFFER
+              </span>
+            ) : isArrivedHospital ? (
               <>
                 <span className="px-4 py-2 rounded-xl bg-emerald-600/20 text-emerald-400 border border-emerald-500/30 font-bold text-xs flex items-center gap-1.5">
                   <CheckCircle2 className="w-4 h-4" />
@@ -289,6 +400,31 @@ export const AmbulanceOperatorDashboard = () => {
                   </p>
                 </div>
               </div>
+              {/* Ranked Hospital Picker when Patient is Onboard */}
+              {isPatientOnboard && nearbyHospitals.length > 0 && (
+                <div className="p-3 rounded-xl border border-emerald-500/40 bg-emerald-950/20 space-y-1.5">
+                  <span className="text-[10px] font-mono text-emerald-400 uppercase font-bold block">
+                    Select Destination Hospital (OSRM Road Ranked)
+                  </span>
+                  <div className="max-h-36 overflow-y-auto space-y-1">
+                    {nearbyHospitals.slice(0, 5).map((h) => (
+                      <button
+                        key={h.id}
+                        type="button"
+                        onClick={() => selectBackendHospital(h.id)}
+                        className={`w-full text-left px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center justify-between transition-colors ${
+                          selectedHospital?.id === h.id
+                            ? 'bg-emerald-600/30 border-emerald-500 text-white font-bold'
+                            : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-emerald-500/40'
+                        }`}
+                      >
+                        <span className="truncate pr-2">{h.name}</span>
+                        <span className="font-mono text-emerald-400 shrink-0">{h.distanceKm ?? ''} km</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* ETA Countdown Tile (Section 19: Clearly reflects pickup vs hospital) */}
@@ -320,7 +456,7 @@ export const AmbulanceOperatorDashboard = () => {
 
             {/* Pilot Cockpit Terminal Info */}
             <div className="pt-2 text-center text-xs text-slate-500 font-mono">
-              CAD Tactical Terminal • Unit {selectedAmbulance?.id || 'AMB-101'}
+              CAD Tactical Terminal • Unit {driverUnit?.id || 'AMB-102'}
             </div>
 
           </div>

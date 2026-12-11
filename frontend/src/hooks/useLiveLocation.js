@@ -105,6 +105,14 @@ export const useLiveLocation = ({
 
   // Start watching position
   const startWatching = useCallback(() => {
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      setError({
+        code: 'HTTPS_REQUIRED',
+        message: 'Live browser GPS requires HTTPS (or localhost). Open this app over HTTPS to share real device coordinates.'
+      });
+      return;
+    }
+
     if (!navigator.geolocation) {
       setError({
         code: 'NOT_SUPPORTED',
@@ -196,6 +204,7 @@ export const useLiveLocation = ({
     isWatching,
     isStale,
     permissionStatus,
+    isSecureContext: typeof window !== 'undefined' ? Boolean(window.isSecureContext) : true,
     error,
     requestCurrentPosition,
     startWatching,

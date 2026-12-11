@@ -1,4 +1,6 @@
 const db = require('../db');
+const repository = require('../db/repository');
+const { rankHospitalsByRoadDistance } = require('../services/routingService');
 
 // Calculate distance in km
 const calculateDistanceKm = (lat1, lon1, lat2, lon2) => {
@@ -11,6 +13,34 @@ const calculateDistanceKm = (lat1, lon1, lat2, lon2) => {
     Math.sin(dLon / 2) * Math.sin(dLon / 2);
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   return +(R * c).toFixed(1);
+};
+
+exports.getRankedHospitals = async (req, res) => {
+  try {
+    const lat = parseFloat(req.query.lat);
+    const lng = parseFloat(req.query.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid pickup/ambulance latitude and longitude are required for road-distance hospital ranking.'
+      });
+    }
+
+    const hospitals = await repository.findHospitals();
+    const ranked = await rankHospitalsByRoadDistance(lat, lng, hospitals);
+    return res.status(200).json({
+      success: true,
+      rankingBasis: 'OSRM_ROAD_DISTANCE',
+      count: Math.min(5, ranked.length),
+      hospitals: ranked.slice(0, 5)
+    });
+  } catch (err) {
+    console.error('[Ranked Hospitals Error]', err);
+    return res.status(503).json({
+      success: false,
+      message: 'Unable to calculate road-distance hospital ranking right now. Please try custom hospital selection or retry.'
+    });
+  }
 };
 
 exports.getAllHospitals = async (req, res) => {

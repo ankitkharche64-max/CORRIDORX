@@ -202,11 +202,15 @@ export const LoginPage = () => {
       <div className="w-full max-w-xl bg-slate-900/95 backdrop-blur-xl border border-slate-800 rounded-3xl p-5 sm:p-8 shadow-2xl relative z-10">
         {/* Branding Header */}
         <div className="flex flex-col items-center text-center mb-6">
-          <div className="w-12 h-12 rounded-2xl bg-red-600 flex items-center justify-center font-black text-white text-xl shadow-lg shadow-red-600/30 mb-3">
-            CX
+          <div className="bg-white rounded-2xl px-4 py-2.5 shadow-xl shadow-black/30 ring-1 ring-white/20 mb-3">
+            <img
+              src="/corridorx-logo.png"
+              alt="CorridorX — Dynamic Emergency Green Corridor Network"
+              className="h-24 w-auto object-contain mx-auto"
+            />
           </div>
-          <h1 className="text-2xl font-black tracking-tight text-white">
-            CORRIDOR<span className="text-red-500">X</span> PORTAL GATEWAY
+          <h1 className="text-xl font-black tracking-tight text-white">
+            PORTAL GATEWAY
           </h1>
           <p className="text-xs text-slate-400 mt-1">
             Prototype 1 • Pune Four-Device Emergency Mobility Architecture

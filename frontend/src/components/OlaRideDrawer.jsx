@@ -20,6 +20,7 @@ import { Link, useNavigate } from 'react-router-dom';
 export const OlaRideDrawer = () => {
   const navigate = useNavigate();
   const { 
+    currentUserRole,
     selectedAmbulance, 
     selectedHospital, 
     emergencyRequest, 
@@ -36,14 +37,18 @@ export const OlaRideDrawer = () => {
     nodes,
     handlePatientPickedUp,
     startHospitalJourney,
+    cancelActiveTrip,
     resetDemo
   } = useEmergency();
 
+  const isDriver = currentUserRole === 'DRIVER';
   const isPickupPhase = tripStage === 'PICKUP_STAGE';
+  const isSearching = tripStatus === 'SEARCHING';
   const isArrivedPickup = tripStatus === 'ARRIVED_AT_PICKUP';
   const isPatientOnboard = tripStatus === 'PATIENT_ONBOARD';
   const isHospitalPhase = tripStage === 'HOSPITAL_STAGE';
   const isArrivedHospital = tripStatus === 'ARRIVED_AT_HOSPITAL' || tripStatus === 'COMPLETED';
+  const isCancelled = tripStatus === 'CANCELLED';
 
   const activeNode = (isHospitalPhase && !isArrivedHospital)
     ? (nodes.find(n => n.status === 'ACTIVE') || nodes.find(n => n.status === 'PREPARING'))
@@ -71,13 +76,15 @@ export const OlaRideDrawer = () => {
                 ? 'text-emerald-400' 
                 : (isArrivedPickup ? 'text-amber-400' : (isPickupPhase ? 'text-blue-400' : 'text-red-400'))
             }`}>
-              {isArrivedHospital && 'ARRIVED AT HOSPITAL'}
-              {isHospitalPhase && !isArrivedHospital && 'EN ROUTE TO HOSPITAL'}
-              {isPatientOnboard && 'PATIENT ONBOARD'}
-              {isArrivedPickup && 'AMBULANCE AT PICKUP'}
-              {tripStatus === 'EN_ROUTE_TO_PICKUP' && 'AMBULANCE EN ROUTE TO YOU'}
-              {tripStatus === 'AVAILABLE' && 'AMBULANCE READY'}
-              {tripStatus === 'ASSIGNED' && 'AMBULANCE ASSIGNED'}
+              {isCancelled && 'REQUEST CANCELLED'}
+              {!isCancelled && isArrivedHospital && 'ARRIVED AT HOSPITAL'}
+              {!isCancelled && isHospitalPhase && !isArrivedHospital && 'EN ROUTE TO HOSPITAL'}
+              {!isCancelled && isPatientOnboard && 'PATIENT ONBOARD'}
+              {!isCancelled && isArrivedPickup && 'AMBULANCE AT PICKUP'}
+              {!isCancelled && (tripStatus === 'EN_ROUTE_TO_PICKUP' || tripStatus === 'EN_ROUTE_PICKUP') && 'AMBULANCE EN ROUTE TO YOU'}
+              {!isCancelled && isSearching && 'SEARCHING / OFFER SENT TO DRIVER'}
+              {!isCancelled && tripStatus === 'AVAILABLE' && 'AMBULANCE READY'}
+              {!isCancelled && tripStatus === 'ASSIGNED' && 'AMBULANCE ASSIGNED'}
             </span>
           </div>
 
@@ -111,7 +118,7 @@ export const OlaRideDrawer = () => {
             <div>
               <div className="flex items-center gap-2">
                 <h4 className="font-extrabold text-sm sm:text-base text-white tracking-tight">
-                  {selectedAmbulance?.name || 'ALS Cardiac Unit 101'}
+                  {selectedAmbulance?.name || (isSearching ? 'Searching Eligible Ambulance...' : 'Assigning Ambulance...')}
                 </h4>
                 <div className="flex items-center gap-1 text-[10px] font-bold text-amber-400 bg-amber-400/10 px-1.5 py-0.2 rounded border border-amber-400/20">
                   <Star className="w-3 h-3 fill-current" />
@@ -121,17 +128,17 @@ export const OlaRideDrawer = () => {
 
               <div className="flex items-center gap-2 mt-0.5">
                 <span className="font-mono text-[11px] font-bold text-slate-300 bg-slate-800 px-2 py-0.5 rounded border border-slate-700">
-                  {selectedAmbulance?.vehicleNumber || 'MH 12 AB 1011'}
+                  {selectedAmbulance?.vehicleNumber || (isSearching ? 'OFFER PENDING' : 'PENDING')}
                 </span>
                 <span className="text-xs text-slate-400">
-                  Pilot: <strong className="text-slate-200">{selectedAmbulance?.driverName || 'Vikram Jadhav'}</strong>
+                  Pilot: <strong className="text-slate-200">{selectedAmbulance?.driverName || 'Awaiting Driver OK'}</strong>
                 </span>
               </div>
             </div>
           </div>
 
           <a
-            href={`tel:${selectedAmbulance?.driverPhone || '+919822011011'}`}
+            href={selectedAmbulance?.driverPhone ? `tel:${selectedAmbulance.driverPhone}` : undefined}
             className="w-10 h-10 rounded-full bg-slate-800 hover:bg-emerald-600 hover:text-white text-emerald-400 flex items-center justify-center transition-colors border border-slate-700 shrink-0"
             title="Call Ambulance Driver"
           >
@@ -149,13 +156,15 @@ export const OlaRideDrawer = () => {
                 <p className="text-xs text-amber-300">Pickup location reached • Unit {selectedAmbulance?.id}</p>
               </div>
             </div>
-            <button
-              onClick={handlePatientPickedUp}
-              className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center justify-center gap-2 shadow-lg transition-all"
-            >
-              <UserCheck className="w-4 h-4" />
-              <span>PATIENT PICKED UP</span>
-            </button>
+            {isDriver && (
+              <button
+                onClick={handlePatientPickedUp}
+                className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center justify-center gap-2 shadow-lg transition-all"
+              >
+                <UserCheck className="w-4 h-4" />
+                <span>PATIENT PICKED UP</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -166,16 +175,18 @@ export const OlaRideDrawer = () => {
               <UserCheck className="w-5 h-5 shrink-0" />
               <div>
                 <h4 className="text-sm font-extrabold text-white">PATIENT ONBOARD</h4>
-                <p className="text-xs text-slate-300">Destination: <strong className="text-white">{selectedHospital?.name}</strong></p>
+                <p className="text-xs text-slate-300">Destination: <strong className="text-white">{selectedHospital?.name || 'Driver selecting nearest hospital...'}</strong></p>
               </div>
             </div>
-            <button
-              onClick={startHospitalJourney}
-              className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/30 transition-all"
-            >
-              <span>START HOSPITAL JOURNEY</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
+            {isDriver && (
+              <button
+                onClick={startHospitalJourney}
+                className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/30 transition-all"
+              >
+                <span>START HOSPITAL JOURNEY</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            )}
           </div>
         )}
 
@@ -294,11 +305,11 @@ export const OlaRideDrawer = () => {
 
       {/* Bottom Actions: Arrival Screen Option vs Ongoing */}
       <div className="mt-4 pt-3 border-t border-slate-800 flex items-center justify-between gap-3">
-        {isArrivedHospital ? (
+        {isArrivedHospital || isCancelled ? (
           <button
             onClick={() => {
               resetDemo();
-              navigate('/customer');
+              navigate('/requester');
             }}
             className="w-full py-3 px-4 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-lg shadow-red-600/30 transition-colors"
           >
@@ -307,14 +318,16 @@ export const OlaRideDrawer = () => {
           </button>
         ) : (
           <>
+            {!isDriver && isPickupPhase && !isArrivedPickup && (
+              <button
+                onClick={() => cancelActiveTrip('Cancelled before pickup by requester')}
+                className="flex-1 py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-red-950/70 text-slate-200 hover:text-red-300 text-xs font-bold text-center border border-slate-700 transition-colors"
+              >
+                Cancel Request
+              </button>
+            )}
             <Link
-              to="/ambulance"
-              className="flex-1 py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold text-center border border-slate-700 transition-colors"
-            >
-              Driver Cockpit
-            </Link>
-            <Link
-              to="/customer"
+              to="/requester"
               className="flex-1 py-2.5 px-3 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold text-center shadow-lg shadow-red-600/30 transition-colors"
             >
               Back to Dashboard

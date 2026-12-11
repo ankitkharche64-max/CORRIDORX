@@ -87,8 +87,12 @@ export const Navbar = () => {
         <div className="flex items-center justify-between h-16 gap-2">
           {/* Logo & Role Identity */}
           <Link to={roleHome} className="flex items-center gap-2.5 group shrink-0">
-            <div className={`w-9 h-9 rounded-xl flex items-center justify-center font-black text-white text-base shadow-lg transition-transform group-hover:scale-105 ${badgeConfig.accent}`}>
-              CX
+            <div className="w-10 h-10 rounded-xl bg-white p-0.5 flex items-center justify-center shadow-lg transition-transform group-hover:scale-105 overflow-hidden">
+              <img
+                src="/corridorx-logo.png"
+                alt="CorridorX Logo"
+                className="w-full h-full object-contain"
+              />
             </div>
             <div>
               <div className="flex items-center gap-1.5">

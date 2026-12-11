@@ -88,9 +88,9 @@ class Database {
     const v2vHash = '$2a$10$O/7QUAQy9Kbo0D.jRtnl.eQvKl3Ea8FUV1RDfhN.SpV6qvZPRf8ly';
 
     const driverSeeds = [
-      { id: 'USER-DRV-01', name: 'Rajesh Shinde (Driver)', phone: '+91 98220 14892', email: 'rajesh.pilot@ems-pune.gov.in', role: 'DRIVER', ambulance_id: 'AMB-102' },
-      { id: 'USER-DRV-02', name: 'Amit Deshmukh (Driver)', phone: '+91 98901 55432', email: 'amit.pilot@ems-pune.gov.in', role: 'DRIVER', ambulance_id: 'AMB-205' },
-      { id: 'USER-DRV-03', name: 'Suresh Patil (Driver)', phone: '+91 97654 32109', email: 'suresh.pilot@ems-pune.gov.in', role: 'DRIVER', ambulance_id: 'AMB-309' }
+      { id: 'USER-DRV-01', name: 'Rajesh Shinde (Driver)', phone: '+91 98220 14892', email: 'rajesh.pilot@ems-pune.gov.in', role: 'DRIVER', ambulance_id: 'AMB-102', category: 'ALS' },
+      { id: 'USER-DRV-02', name: 'Amit Deshmukh (Driver)', phone: '+91 98901 55432', email: 'amit.pilot@ems-pune.gov.in', role: 'DRIVER', ambulance_id: 'AMB-205', category: 'TRAUMA' },
+      { id: 'USER-DRV-03', name: 'Suresh Patil (Driver)', phone: '+91 97654 32109', email: 'suresh.pilot@ems-pune.gov.in', role: 'DRIVER', ambulance_id: 'AMB-309', category: 'BLS' }
     ];
     for (const d of driverSeeds) {
       let driverUser = this.data.users.find(u => u.id === d.id || u.email === d.email || u.phone === d.phone);
@@ -108,20 +108,87 @@ class Database {
         mutated = true;
       }
       const amb = this.data.ambulances.find(a => a.id === d.ambulance_id);
-      if (amb && amb.driver_user_id !== driverUser.id) {
-        amb.driver_user_id = driverUser.id;
-        mutated = true;
+      if (amb) {
+        if (amb.driver_user_id !== driverUser.id) {
+          amb.driver_user_id = driverUser.id;
+          mutated = true;
+        }
+        if (!amb.category) {
+          amb.category = d.category;
+          mutated = true;
+        }
+        if (!amb.availability_state || amb.availability_state === 'OFFLINE') {
+          amb.availability_state = 'AVAILABLE';
+          amb.status = 'AVAILABLE';
+          mutated = true;
+        }
       }
     }
-
-    if (this.data.intersections.length === 0) {
-      this.data.intersections.push(
-        { id: 'INT-01', name: 'Karve Road / Kothrud Stand Junction', latitude: 18.5065, longitude: 73.8118, approach_bearing: 72, approach_label: 'Eastbound along Karve Rd', device_id: 'V2I-DEV-01', device_secret_hash: v2iHash, is_verified: true },
-        { id: 'INT-02', name: 'Nal Stop Flyover Junction', latitude: 18.5088, longitude: 73.8208, approach_bearing: 78, approach_label: 'Eastbound via Nal Stop', device_id: 'V2I-DEV-02', device_secret_hash: v2iHash, is_verified: true },
-        { id: 'INT-03', name: 'Mhatre Bridge River Cross Intersection', latitude: 18.5062, longitude: 73.8258, approach_bearing: 125, approach_label: 'Southeast toward Erandwane', device_id: 'V2I-DEV-03', device_secret_hash: v2iHash, is_verified: true },
-        { id: 'INT-04', name: 'Erandwane DP Road Feeder Junction', latitude: 18.5036, longitude: 73.8275, approach_bearing: 145, approach_label: 'Southeast toward Hospital Rd', device_id: 'V2I-DEV-04', device_secret_hash: v2iHash, is_verified: true }
-      );
+    const extraAmb = this.data.ambulances.find(a => a.id === 'AMB-412');
+    if (extraAmb && (!extraAmb.category || extraAmb.availability_state !== 'OFFLINE')) {
+      extraAmb.category = extraAmb.category || 'ALS';
+      extraAmb.availability_state = 'OFFLINE';
+      extraAmb.status = 'OFFLINE';
       mutated = true;
+    }
+
+    // Archive ALL legacy pre-Prototype-1 seed/QR trips (any trip without guest_session_id)
+    // so /api/trips/active starts clean with zero phantom active trips
+    if (Array.isArray(this.data.trips)) {
+      this.data.trips.forEach((t) => {
+        if (!t.guest_session_id && !['COMPLETED', 'CANCELLED', 'EXPIRED'].includes(t.status || t.state)) {
+          t.status = 'COMPLETED';
+          t.state = 'COMPLETED';
+          t.completedAt = t.completedAt || new Date().toISOString();
+          mutated = true;
+        }
+      });
+    }
+
+    // Ensure no ambulance stays stuck in legacy DISPATCHED/BUSY/OFFLINE without an active trip
+    if (Array.isArray(this.data.ambulances)) {
+      const activeTripAmbs = new Set(
+        (this.data.trips || [])
+          .filter((t) => t.guest_session_id && !['COMPLETED', 'CANCELLED', 'EXPIRED'].includes(t.status || t.state))
+          .map((t) => t.ambulance_id || t.ambulanceId)
+          .filter(Boolean)
+      );
+      this.data.ambulances.forEach((a) => {
+        const st = a.availability_state || a.status;
+        if ((st === 'DISPATCHED' || st === 'BUSY') && !activeTripAmbs.has(a.id)) {
+          a.availability_state = 'AVAILABLE';
+          a.status = 'AVAILABLE';
+          mutated = true;
+        }
+        if (a.id === 'AMB-102' && !activeTripAmbs.has('AMB-102')) {
+          a.latitude = 18.5085;
+          a.longitude = 73.8180;
+          a.latest_lat = 18.5085;
+          a.latest_lng = 73.8180;
+          mutated = true;
+        }
+      });
+    }
+
+    const alignedIntersections = [
+      { id: 'INT-01', name: 'Karve Road / Kothrud Stand Junction', latitude: 18.50905, longitude: 73.81138, approach_bearing: 72, approach_label: 'Karve Rd / Paud Rd Approach', device_id: 'V2I-DEV-01', device_secret_hash: v2iHash, is_verified: true },
+      { id: 'INT-02', name: 'Nal Stop Flyover Junction', latitude: 18.50973, longitude: 73.81503, approach_bearing: 78, approach_label: 'Eastbound via Nal Stop', device_id: 'V2I-DEV-02', device_secret_hash: v2iHash, is_verified: true },
+      { id: 'INT-03', name: 'Mhatre Bridge River Cross Intersection', latitude: 18.5062, longitude: 73.8258, approach_bearing: 125, approach_label: 'Southeast toward Erandwane', device_id: 'V2I-DEV-03', device_secret_hash: v2iHash, is_verified: true },
+      { id: 'INT-04', name: 'Erandwane DP Road Feeder Junction', latitude: 18.5036, longitude: 73.8275, approach_bearing: 145, approach_label: 'Southeast toward Hospital Rd', device_id: 'V2I-DEV-04', device_secret_hash: v2iHash, is_verified: true }
+    ];
+    if (this.data.intersections.length === 0) {
+      this.data.intersections.push(...alignedIntersections);
+      mutated = true;
+    } else {
+      for (const aligned of alignedIntersections) {
+        const existing = this.data.intersections.find(i => i.id === aligned.id);
+        if (existing && (existing.latitude === 18.5065 || existing.latitude === 18.5088)) {
+          existing.latitude = aligned.latitude;
+          existing.longitude = aligned.longitude;
+          existing.approach_label = aligned.approach_label;
+          mutated = true;
+        }
+      }
     }
 
     if (this.data.simulated_vehicles.length === 0) {
@@ -131,14 +198,21 @@ class Database {
         make_model: 'Maruti Suzuki Dzire (Simulated V2V)',
         device_id: 'V2V-DEV-01',
         device_secret_hash: v2vHash,
-        latitude: 18.5072,
-        longitude: 73.8152,
+        latitude: 18.5094,
+        longitude: 73.8142,
         heading: 75,
         speed_kmh: 30,
         gps_timestamp: new Date().toISOString(),
         is_simulated: true
       });
       mutated = true;
+    } else {
+      const simVeh = this.data.simulated_vehicles.find(v => v.id === 'SIM-MARUTI-01');
+      if (simVeh && simVeh.latitude === 18.5072 && simVeh.longitude === 73.8152) {
+        simVeh.latitude = 18.5094;
+        simVeh.longitude = 73.8142;
+        mutated = true;
+      }
     }
 
     if (mutated && bcrypt) {

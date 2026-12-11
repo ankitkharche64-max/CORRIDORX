@@ -206,10 +206,14 @@ export const CustomerDashboard = () => {
     );
   };
 
-  // Launch emergency dispatch (Stage 1: Ambulance to Pickup)
-  const handleLaunchEmergency = () => {
-    startPickupJourney();
-    navigate('/customer/emergency');
+  // Launch emergency dispatch (Stage 1: Ambulance to Pickup via Shared Backend)
+  const handleLaunchEmergency = async () => {
+    try {
+      await startPickupJourney();
+      navigate('/customer/emergency');
+    } catch (err) {
+      console.error('[CustomerDashboard] Failed to launch emergency dispatch:', err);
+    }
   };
 
   return (
