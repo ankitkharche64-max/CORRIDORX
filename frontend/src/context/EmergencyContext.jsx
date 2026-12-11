@@ -4,6 +4,7 @@ import { geoapifyService, hasGeoapifyKey } from '../services/geoapifyService';
 import { hospitalService } from '../services/hospitalService';
 import { corridorService } from '../services/corridorService';
 import socketService from '../services/socketService';
+import { getApiBaseUrl } from '../utils/apiBase';
 import { DEMO_CONFIG } from '../data/demoConfig';
 import { mockHospitals } from '../data/mockHospitals';
 import { mockRouteNodes, mockEmergencyPathWaypoints } from '../data/mockRouteNodes';
@@ -198,7 +199,7 @@ const calculateDistanceMeters = (lat1, lon1, lat2, lon2) => {
 };
 
 export const EmergencyProvider = ({ children }) => {
-  const API_BASE = import.meta.env.VITE_BACKEND_URL || 'http://127.0.0.1:5000';
+  const API_BASE = getApiBaseUrl();
 
   // Authentication State: Session-persisted JWT + Actor
   const [authToken, setAuthToken] = useState(() => sessionStorage.getItem('corridorx_token') || null);

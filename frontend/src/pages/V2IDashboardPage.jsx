@@ -1,17 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import * as maplibregl from 'maplibre-gl';
-import 'maplibre-gl/dist/maplibre-gl.css';
-import { RadioTower, ShieldCheck, Compass, AlertCircle, MapPin, CheckCircle2 } from 'lucide-react';
+import { RadioTower, AlertTriangle, CheckCircle2, AlertCircle, Navigation, Wifi, WifiOff, RefreshCw } from 'lucide-react';
 import { useEmergency } from '../context/EmergencyContext';
-import ConnectionFreshnessBadge from '../components/ConnectionFreshnessBadge';
-import {
-  configureMapLibreWorker,
-  getMapLibreStyleUrl,
-  getOsmFallbackStyle
-} from '../services/geoapifyService';
+import socketService from '../services/socketService';
+import { getApiBaseUrl } from '../utils/apiBase';
 
-const API_BASE = import.meta.env.VITE_BACKEND_URL || 'http://127.0.0.1:5000';
+const API_BASE = getApiBaseUrl();
 
 const V2IDashboardPage = () => {
   const { deviceId: routeDeviceId } = useParams();
@@ -22,11 +16,12 @@ const V2IDashboardPage = () => {
   const [alerts, setAlerts] = useState([]);
   const [fetchError, setFetchError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [connState, setConnState] = useState(() => socketService.getConnectionState());
 
-  const mapContainerRef = useRef(null);
-  const mapRef = useRef(null);
-  const markerRef = useRef(null);
-  const fallbackAppliedRef = useRef(false);
+  useEffect(() => {
+    const unsub = socketService.subscribeConnectionState((next) => setConnState(next));
+    return unsub;
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -58,173 +53,161 @@ const V2IDashboardPage = () => {
     };
   }, [authToken, deviceId]);
 
-  useEffect(() => {
-    if (!mapContainerRef.current) return;
-    const lat = Number(intersection?.latitude ?? 18.5074);
-    const lng = Number(intersection?.longitude ?? 73.8065);
-
-    configureMapLibreWorker();
-    const map = new maplibregl.Map({
-      container: mapContainerRef.current,
-      style: getMapLibreStyleUrl('light'),
-      center: [lng, lat],
-      zoom: 16,
-      attributionControl: true
-    });
-
-    map.addControl(new maplibregl.NavigationControl(), 'bottom-right');
-    map.on('error', () => {
-      if (!fallbackAppliedRef.current) {
-        fallbackAppliedRef.current = true;
-        map.setStyle(getOsmFallbackStyle());
-      }
-    });
-
-    const el = document.createElement('div');
-    el.className =
-      'w-8 h-8 rounded-full bg-amber-500 border-2 border-white shadow-lg flex items-center justify-center text-slate-950 text-[10px] font-black';
-    el.textContent = 'V2I';
-
-    const marker = new maplibregl.Marker({ element: el })
-      .setLngLat([lng, lat])
-      .setPopup(
-        new maplibregl.Popup({ offset: 20 }).setHTML(
-          `<strong>${intersection?.name || 'Mapped Intersection'}</strong><br/><span style="font-size:11px">Device ${deviceId} • 200m Advisory Perimeter</span>`
-        )
-      )
-      .addTo(map);
-
-    mapRef.current = map;
-    markerRef.current = marker;
-
-    return () => {
-      markerRef.current?.remove();
-      mapRef.current?.remove();
-      markerRef.current = null;
-      mapRef.current = null;
-    };
-  }, [intersection?.latitude, intersection?.longitude, intersection?.name, deviceId]);
+  const activeAlerts = alerts.filter((a) => a.state === 'ACTIVE');
+  const recentAlerts = alerts.filter((a) => a.state !== 'ACTIVE');
+  const hasActiveAlert = activeAlerts.length > 0;
+  const intersectionName =
+    intersection?.name || authActor?.intersectionName || `Intersection ${deviceId}`;
 
   return (
-    <div className="min-h-[calc(100vh-3.5rem)] bg-slate-950 text-slate-100 p-4 sm:p-6">
-      <div className="max-w-7xl mx-auto space-y-5">
-        {/* Advisory V2I Header */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-slate-900 border border-amber-500/30 rounded-2xl p-4 sm:p-5">
-          <div className="flex items-start gap-3">
-            <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 shrink-0">
-              <RadioTower className="w-6 h-6" />
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-lg sm:text-xl font-black tracking-tight text-white">
-                  {intersection?.name || authActor?.intersectionName || `Intersection Terminal ${deviceId}`}
-                </h1>
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black tracking-wider uppercase bg-amber-500/20 text-amber-300 border border-amber-400/30">
-                  ADVISORY V2I DISPLAY ONLY • NO SIGNAL CONTROL
-                </span>
-              </div>
-              <p className="text-xs text-slate-400 mt-1">
-                Device ID: <span className="font-mono text-slate-200">{deviceId}</span> • Corridor:{' '}
-                <span className="text-amber-300 font-semibold">
-                  {intersection?.approach_label || 'Verified Pune Junction'}
-                </span>{' '}
-                • Threshold: <span className="text-slate-200 font-semibold">200m Route & Direction Validated</span>
-              </p>
-            </div>
-          </div>
-
-          <ConnectionFreshnessBadge isSimulatedGps={true} gpsTimestamp={Date.now()} />
-        </div>
-
+    <div className="min-h-[calc(100vh-4rem)] bg-slate-950 text-slate-100 flex flex-col justify-center items-center p-4 sm:p-8">
+      <div className="w-full max-w-5xl space-y-5">
         {fetchError && (
-          <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-sm flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
+          <div className="p-4 rounded-2xl bg-red-500/15 border border-red-500/40 text-red-200 text-sm flex items-center gap-3">
+            <AlertCircle className="w-5 h-5 shrink-0 text-red-400" />
             <span>{fetchError}</span>
           </div>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-          {/* Left Monitoring Column */}
-          <div className="space-y-4">
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                  Junction Status
-                </span>
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  NORMAL MONITORING
-                </span>
+        {/* Dedicated Roadside Alert Display Screen */}
+        <div
+          data-testid="v2i-alert-screen"
+          className={`rounded-3xl border-2 p-6 sm:p-10 shadow-2xl transition-colors ${
+            hasActiveAlert
+              ? 'bg-amber-950/40 border-amber-400 shadow-amber-500/20'
+              : 'bg-slate-900 border-slate-700 shadow-black/60'
+          }`}
+        >
+          {/* Screen Top Bar: Junction Name + Device ID + Link State */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-6 border-b border-slate-800">
+            <div className="flex items-center gap-3">
+              <div
+                className={`p-3 rounded-2xl border ${
+                  hasActiveAlert
+                    ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
+                    : 'bg-slate-800 border-slate-700 text-amber-400'
+                }`}
+              >
+                <RadioTower className="w-6 h-6" />
               </div>
-
-              <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2 text-xs">
-                <div className="flex justify-between text-slate-400">
-                  <span>Approach Alert Threshold</span>
-                  <span className="font-bold text-white">200 metres</span>
+              <div>
+                <div className="text-[11px] font-mono uppercase tracking-widest text-slate-400">
+                  V2I Advisory Alert Display • {deviceId}
                 </div>
-                <div className="flex justify-between text-slate-400">
-                  <span>Junction Coordinates</span>
-                  <span className="font-mono text-slate-200">
-                    {Number(intersection?.latitude ?? 18.5074).toFixed(4)}, {Number(intersection?.longitude ?? 73.8065).toFixed(4)}
-                  </span>
-                </div>
-                <div className="flex justify-between text-slate-400">
-                  <span>Primary Approach Bearing</span>
-                  <span className="font-mono text-slate-200">
-                    <Compass className="w-3 h-3 inline mr-1 text-amber-400" />
-                    {intersection?.approach_bearing ?? 75}°
-                  </span>
-                </div>
-                <div className="flex justify-between text-slate-400">
-                  <span>Detection Mode</span>
-                  <span className="text-emerald-300 font-semibold">Automatic Only</span>
-                </div>
-              </div>
-
-              <div className="p-3 rounded-xl bg-slate-800/40 border border-slate-700/60 text-xs text-slate-300 flex items-start gap-2">
-                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                <span>
-                  Automatic advisory alerts activate only when a dispatched ambulance approaches this mapped junction within 200m on an aligned route. Zero manual triggers or signal-controller commands exist.
-                </span>
+                <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white">
+                  {intersectionName}
+                </h1>
               </div>
             </div>
 
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-3">
-                Intersection Approach Feed ({alerts.length})
-              </h2>
-              {loading ? (
-                <p className="text-xs text-slate-500">Connecting to junction feed...</p>
-              ) : alerts.length === 0 ? (
-                <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-400">
-                  Monitoring clear. No ambulance currently approaching within 200m of {intersection?.name || deviceId}.
+            <div className="flex items-center gap-2 self-start sm:self-center">
+              <span
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${
+                  connState === 'CONNECTED'
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : connState === 'RECONNECTING'
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                      : 'bg-red-500/15 text-red-300 border-red-500/30'
+                }`}
+              >
+                {connState === 'CONNECTED' ? (
+                  <Wifi className="w-3.5 h-3.5" />
+                ) : connState === 'RECONNECTING' ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <WifiOff className="w-3.5 h-3.5" />
+                )}
+                <span>{connState}</span>
+              </span>
+            </div>
+          </div>
+
+          {/* Primary Alert Area */}
+          <div className="py-10 sm:py-14 flex flex-col items-center justify-center text-center">
+            {loading ? (
+              <div className="space-y-3">
+                <RefreshCw className="w-10 h-10 text-amber-400 animate-spin mx-auto" />
+                <p className="text-lg font-bold text-slate-300">Loading Intersection Alerts...</p>
+              </div>
+            ) : hasActiveAlert ? (
+              <div className="w-full space-y-6">
+                <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-amber-500 text-slate-950 font-black text-xs sm:text-sm tracking-widest uppercase">
+                  <AlertTriangle className="w-4 h-4" />
+                  <span>AMBULANCE APPROACHING</span>
                 </div>
-              ) : (
-                <ul className="space-y-2">
-                  {alerts.map((a) => (
-                    <li key={a.id} className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs">
-                      <div className="font-bold text-amber-300">{a.ambulance_id} — {a.state}</div>
-                      <div className="text-slate-300 mt-0.5">
-                        Distance: {a.distance_m}m • {a.approach_direction || 'Aligned Approach'}
+
+                <div className="space-y-4">
+                  {activeAlerts.map((alert) => (
+                    <div
+                      key={alert.id}
+                      className="max-w-2xl mx-auto p-6 rounded-2xl bg-slate-950/90 border border-amber-400/50 space-y-3"
+                    >
+                      <div className="text-2xl sm:text-4xl font-black tracking-tight text-amber-300">
+                        AMBULANCE {alert.ambulance_id}
                       </div>
-                    </li>
+                      <div className="flex flex-wrap items-center justify-center gap-3 text-sm sm:text-base font-bold text-white">
+                        {alert.approach_direction && (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-amber-500/20 border border-amber-400/30 text-amber-200">
+                            <Navigation className="w-4 h-4" />
+                            <span>{alert.approach_direction}</span>
+                          </span>
+                        )}
+                        {typeof alert.distance_m === 'number' && (
+                          <span className="px-3 py-1 rounded-xl bg-slate-800 border border-slate-700 font-mono text-white">
+                            {Math.round(alert.distance_m)} m away
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs sm:text-sm text-slate-300">
+                        Advisory Alert Only — Emergency vehicle approaching within 200m corridor.
+                      </p>
+                    </div>
                   ))}
-                </ul>
-              )}
-            </div>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4 max-w-xl">
+                <div className="w-16 h-16 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-9 h-9 text-emerald-400" />
+                </div>
+                <div className="text-2xl sm:text-4xl font-black tracking-tight text-white">
+                  NO ACTIVE ALERTS
+                </div>
+                <p className="text-sm sm:text-base text-slate-300">
+                  All clear at <strong className="text-white">{intersectionName}</strong>.
+                  Automatic alerts appear here when an ambulance approaches on an aligned route.
+                </p>
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-400 uppercase tracking-wider">
+                  Advisory Alert Display Only • No Signal Control
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* Interactive Map Area */}
-          <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden flex flex-col min-h-[420px]">
-            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between bg-slate-900/90">
-              <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
-                <MapPin className="w-4 h-4 text-amber-400" />
-                <span>Verified Intersection Location Map (Pune)</span>
+          {/* Recent Cleared / Passed Alert Log (Only when historical alert events exist) */}
+          {recentAlerts.length > 0 && (
+            <div className="pt-5 border-t border-slate-800">
+              <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-3">
+                Recent Cleared / Passed Alerts
               </div>
-              <span className="text-[11px] text-slate-400 font-mono">{deviceId}</span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {recentAlerts.slice(0, 4).map((a) => (
+                  <div
+                    key={a.id}
+                    className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between text-xs"
+                  >
+                    <div>
+                      <div className="font-bold text-slate-200">{a.ambulance_id}</div>
+                      <div className="text-slate-400">{a.approach_direction || 'Approach cleared'}</div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-800 text-slate-300 border border-slate-700">
+                      {a.state}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
-            <div ref={mapContainerRef} className="w-full flex-1 min-h-[380px]" />
-          </div>
+          )}
         </div>
       </div>
     </div>

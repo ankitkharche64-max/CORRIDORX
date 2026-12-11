@@ -20,10 +20,21 @@ const deviceRoutes = require('./routes/deviceRoutes');
 const app = express();
 const server = http.createServer(app);
 
+const isAllowedOrigin = (origin, callback) => {
+  if (!origin) return callback(null, true);
+  if (
+    origin === config.clientOrigin ||
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+  ) {
+    return callback(null, true);
+  }
+  return callback(new Error(`Origin not allowed by CORS: ${origin}`));
+};
+
 // Configure Socket.IO
 const io = new Server(server, {
   cors: {
-    origin: [config.clientOrigin, 'http://localhost:5173', 'http://127.0.0.1:5173', '*'],
+    origin: isAllowedOrigin,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
     credentials: true
   }
@@ -33,7 +44,7 @@ app.set('io', io);
 
 // Express Middleware
 app.use(cors({
-  origin: [config.clientOrigin, 'http://localhost:5173', 'http://127.0.0.1:5173', '*'],
+  origin: isAllowedOrigin,
   credentials: true
 }));
 app.use(express.json());

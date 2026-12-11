@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useEmergency } from '../context/EmergencyContext';
+import { getApiBaseUrl } from '../utils/apiBase';
 import {
   ShieldAlert,
   Truck,
@@ -16,7 +17,14 @@ import {
   Info
 } from 'lucide-react';
 
-const API_BASE = import.meta.env.VITE_BACKEND_URL || 'http://127.0.0.1:5000';
+const API_BASE = getApiBaseUrl();
+
+function formatAuthError(err, fallback) {
+  if (err instanceof TypeError || /failed to fetch/i.test(err?.message || '')) {
+    return 'Cannot reach the CorridorX backend server on port 5000. Please ensure the backend server is running.';
+  }
+  return err?.message || fallback;
+}
 
 const DEMO_DRIVERS = [
   { unit: 'AMB-102', label: 'AMB-102 • Rajesh Shinde', identifier: '+91 98220 14892' },
@@ -105,7 +113,7 @@ export const LoginPage = () => {
         setOtpInput(data.demoOtp);
       }
     } catch (err) {
-      setErrorMsg(err.message);
+      setErrorMsg(formatAuthError(err, 'Unable to generate demo OTP.'));
     } finally {
       setSubmitting(false);
     }
@@ -132,7 +140,7 @@ export const LoginPage = () => {
       loginWithGuestSession({ token: data.token, actor: data.actor, name: guestName });
       navigate('/requester');
     } catch (err) {
-      setErrorMsg(err.message);
+      setErrorMsg(formatAuthError(err, 'OTP verification failed.'));
     } finally {
       setSubmitting(false);
     }
@@ -155,7 +163,7 @@ export const LoginPage = () => {
       loginWithDriverCredentials({ token: data.token, actor: data.actor });
       navigate('/driver');
     } catch (err) {
-      setErrorMsg(err.message);
+      setErrorMsg(formatAuthError(err, 'Driver authentication failed.'));
     } finally {
       setSubmitting(false);
     }
@@ -180,7 +188,7 @@ export const LoginPage = () => {
       loginWithDeviceCredentials({ token: data.token, actor: data.actor });
       navigate(role === 'V2V_DEVICE' ? '/v2v' : `/v2i/${deviceId}`);
     } catch (err) {
-      setErrorMsg(err.message);
+      setErrorMsg(formatAuthError(err, 'Device authentication failed.'));
     } finally {
       setSubmitting(false);
     }

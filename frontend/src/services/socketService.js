@@ -1,6 +1,7 @@
 import { io } from 'socket.io-client';
+import { getSocketBaseUrl } from '../utils/apiBase';
 
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://127.0.0.1:5000';
+const BACKEND_URL = getSocketBaseUrl();
 
 class SocketService {
   constructor() {
@@ -171,6 +172,24 @@ class SocketService {
     if (!this.socket && !this.connect()) return () => {};
     this.socket.on('corridor:node-update', callback);
     return () => this.socket?.off('corridor:node-update', callback);
+  }
+
+  onV2VAlert(callback) {
+    if (!this.socket && !this.connect()) return () => {};
+    this.socket.on('v2v:alert', callback);
+    return () => this.socket?.off('v2v:alert', callback);
+  }
+
+  onV2VCleared(callback) {
+    if (!this.socket && !this.connect()) return () => {};
+    this.socket.on('v2v:cleared', callback);
+    return () => this.socket?.off('v2v:cleared', callback);
+  }
+
+  onV2VVehicleUpdated(callback) {
+    if (!this.socket && !this.connect()) return () => {};
+    this.socket.on('v2v:vehicleUpdated', callback);
+    return () => this.socket?.off('v2v:vehicleUpdated', callback);
   }
 
   disconnect() {

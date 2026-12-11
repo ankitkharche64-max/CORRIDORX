@@ -53,7 +53,7 @@ export const Navbar = () => {
   const badgeConfig = isDriver
     ? { label: 'DRIVER COCKPIT', cls: 'bg-blue-500/20 text-blue-400 border-blue-500/30', accent: 'bg-blue-600' }
     : isV2V
-      ? { label: 'V2V SIMULATOR', cls: 'bg-sky-500/20 text-sky-400 border-sky-500/30', accent: 'bg-sky-600' }
+      ? { label: 'NAVIGATION', cls: 'bg-sky-500/20 text-sky-400 border-sky-500/30', accent: 'bg-sky-600' }
       : isV2I
         ? { label: 'V2I INTERSECTION', cls: 'bg-amber-500/20 text-amber-400 border-amber-500/30', accent: 'bg-amber-600' }
         : { label: 'REQUESTER APP', cls: 'bg-red-500/20 text-red-400 border-red-500/30', accent: 'bg-red-600' };
@@ -68,7 +68,7 @@ export const Navbar = () => {
   const displayName = isDriver
     ? activeDriver.name
     : isV2V
-      ? (authActor?.makeModel || 'Maruti Suzuki (Sim)')
+      ? 'Connected Navigation'
       : isV2I
         ? (authActor?.intersectionName || authActor?.deviceId || 'V2I Node')
         : userName;
@@ -76,7 +76,7 @@ export const Navbar = () => {
   const displaySub = isDriver
     ? `${activeDriver.id} • Driver`
     : isV2V
-      ? `${authActor?.deviceId || 'V2V-DEV-01'} • Simulated`
+      ? 'Pune Route Guidance'
       : isV2I
         ? `${authActor?.deviceId || 'V2I-DEV-01'} • Advisory`
         : 'Verified Guest';
