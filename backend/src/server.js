@@ -20,11 +20,18 @@ const deviceRoutes = require('./routes/deviceRoutes');
 const app = express();
 const server = http.createServer(app);
 
+const configuredOrigins = (process.env.CLIENT_ORIGIN || process.env.CLIENT_URL || config.clientOrigin || '')
+  .split(',')
+  .map((o) => o.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
 const isAllowedOrigin = (origin, callback) => {
   if (!origin) return callback(null, true);
+  const cleanOrigin = origin.trim().replace(/\/+$/, '');
   if (
-    origin === config.clientOrigin ||
-    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+    configuredOrigins.includes(cleanOrigin) ||
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(cleanOrigin) ||
+    (process.env.ALLOW_VERCEL_CORS !== 'false' && /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(cleanOrigin))
   ) {
     return callback(null, true);
   }

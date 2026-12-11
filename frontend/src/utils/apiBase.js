@@ -3,9 +3,9 @@
  * and standalone/preview builds without hardcoding conflicting localhost/IPv6 hosts.
  */
 export function getApiBaseUrl() {
-  const configured = import.meta.env.VITE_BACKEND_URL;
+  const configured = import.meta.env.VITE_BACKEND_URL || import.meta.env.VITE_API_URL;
   if (configured && configured.trim().length > 0) {
-    return configured.trim().replace(/\/$/, '');
+    return configured.trim().replace(/\/+$/, '');
   }
 
   // In Vite dev mode, proxy /api and /socket.io through the active origin -> 127.0.0.1:5000

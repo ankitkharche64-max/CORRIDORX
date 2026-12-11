@@ -21,9 +21,20 @@ const API_BASE = getApiBaseUrl();
 
 function formatAuthError(err, fallback) {
   if (err instanceof TypeError || /failed to fetch/i.test(err?.message || '')) {
-    return 'Cannot reach the CorridorX backend server on port 5000. Please ensure the backend server is running.';
+    return 'Cannot reach the CorridorX backend server. Ensure the Node.js backend is deployed/running and VITE_BACKEND_URL is set correctly.';
   }
   return err?.message || fallback;
+}
+
+async function parseJsonSafely(res) {
+  const ct = res.headers.get('content-type') || '';
+  if (ct.includes('application/json')) {
+    return res.json();
+  }
+  const text = await res.text().catch(() => '');
+  throw new Error(
+    `Backend API unreachable (HTTP ${res.status}). Deploy the Node.js backend (e.g. Render/Railway) and set VITE_BACKEND_URL in Vercel to the backend URL (got: ${text.slice(0, 40) || 'non-JSON response'}).`
+  );
 }
 
 const DEMO_DRIVERS = [
@@ -100,7 +111,7 @@ export const LoginPage = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ contactNumber })
       });
-      const data = await res.json();
+      const data = await parseJsonSafely(res);
       if (!res.ok) throw new Error(data.message || 'Unable to generate demo OTP.');
 
       setOtpSessionId(data.sessionId);
@@ -134,7 +145,7 @@ export const LoginPage = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sessionId: otpSessionId, otp: otpInput.trim(), name: guestName })
       });
-      const data = await res.json();
+      const data = await parseJsonSafely(res);
       if (!res.ok) throw new Error(data.message || 'OTP verification failed.');
 
       loginWithGuestSession({ token: data.token, actor: data.actor, name: guestName });
@@ -157,7 +168,7 @@ export const LoginPage = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier: driverIdentifier.trim(), password: driverPassword })
       });
-      const data = await res.json();
+      const data = await parseJsonSafely(res);
       if (!res.ok) throw new Error(data.message || 'Driver authentication failed.');
 
       loginWithDriverCredentials({ token: data.token, actor: data.actor });
@@ -182,7 +193,7 @@ export const LoginPage = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ role, deviceId, devicePasscode })
       });
-      const data = await res.json();
+      const data = await parseJsonSafely(res);
       if (!res.ok) throw new Error(data.message || 'Device authentication failed.');
 
       loginWithDeviceCredentials({ token: data.token, actor: data.actor });

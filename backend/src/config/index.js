@@ -14,5 +14,7 @@ module.exports = {
   dbFilePath: resolvedDbFilePath,
   databaseUrl: process.env.DATABASE_URL || '',
   supabaseUrl: process.env.SUPABASE_URL || '',
-  demoOtpEnabled: process.env.NODE_ENV !== 'production' && process.env.DEMO_OTP_ENABLED !== 'false'
+  demoOtpEnabled:
+    process.env.DEMO_OTP_ENABLED === 'true' ||
+    (process.env.NODE_ENV !== 'production' && process.env.DEMO_OTP_ENABLED !== 'false')
 };
